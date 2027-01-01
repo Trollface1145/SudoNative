@@ -946,6 +946,10 @@ void ProcessPage::killSelected(bool wholeTree)
         QString blockReason;
         if (item)
             blockReason = protectionReason(*item, selfPid);
+        // 样本为空时（搜索过滤 / 分类折叠后模型里没有它）也必须拦住自身，
+        // 否则“结束进程树”走一遍就会把 SudoNative 自己杀掉。
+        if (blockReason.isEmpty() && pid == selfPid)
+            blockReason = QStringLiteral("不能结束 SudoNative 自身。");
         if (!blockReason.isEmpty()) {
             ++failed;
             failures << QStringLiteral("%1：%2").arg(item ? item->name : QString::number(pid), blockReason);
@@ -954,7 +958,13 @@ void ProcessPage::killSelected(bool wholeTree)
             continue;
         }
 
-        const ActionResult result = terminateProcess(pid);
+        // 带上界面里看到的身份（启动时间 + 进程名）：目标在此期间退出、PID 被别的进程
+        // 复用时会直接拒绝，而不是 TerminateProcess 返回 TRUE 却杀错了对象。
+        TerminateRequest request;
+        request.pid = pid;
+        request.expectedStartSec = item ? item->startTimeSec : 0;
+        request.expectedName = item ? item->name : QString();
+        const ActionResult result = terminateProcessChecked(request);
         AuditLog::instance().record(wholeTree ? QStringLiteral("terminate-tree") : QStringLiteral("terminate"),
                                     pid, item ? item->path : QString(), result.ok, result.errorCode,
                                     result.message);

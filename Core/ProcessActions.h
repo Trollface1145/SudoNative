@@ -24,8 +24,17 @@ QString imageDeleteProtectionReason(const ProcessSample& sample, quint32 selfPid
 // 系统关键进程判断（IsProcessCritical，Win8.1+）
 bool isProcessCritical(quint32 pid);
 
-// 仅调用 TerminateProcess（不做确认、不写日志，由调用方负责）。
+// 结束进程的真实结果：ok=true 表示“确认已退出”，不是“已发出请求”。
+struct TerminateRequest {
+    quint32 pid = 0;
+    qint64 expectedStartSec = 0;   // 界面里看到的启动时间（Unix 秒）；0 = 不校验
+    QString expectedName;          // 界面里看到的进程名；空 = 不校验
+};
+
+// 结束进程：先校验目标身份（PID 未被复用、映像不是自己），再 TerminateProcess，
+// 最后等它真正退出才报成功。不做确认、不写日志，由调用方负责。
 ActionResult terminateProcess(quint32 pid);
+ActionResult terminateProcessChecked(const TerminateRequest& request);
 
 // 进程树结束顺序：先子后父，根进程在最后。
 QVector<quint32> buildKillOrder(const QVector<ProcessSample>& all, quint32 rootPid);

@@ -716,6 +716,49 @@ int main(int argc, char** argv)
               QStringLiteral("%1 / %2").arg(view.moduleViewAvailable).arg(view.modules.size()));
     }
 
+    // 21. 结束进程：身份校验 + 确认真的退出（旧版只看 TerminateProcess 返回值，会假成功 / 杀错对象）
+    {
+        // 自身永远不许结束（核心层兜底，界面过滤被绕过也拦得住）
+        const Sn::ActionResult selfKill = Sn::terminateProcess(GetCurrentProcessId());
+        check(!selfKill.ok, QStringLiteral("结束：拒绝结束自身"), selfKill.message);
+
+        std::wstring command = L"cmd.exe /c ping -n 30 127.0.0.1 >nul";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info{};
+        const BOOL created = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                                            CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info);
+        check(created != FALSE, QStringLiteral("结束：起一个子进程"),
+              created ? QString() : Sn::win32ErrorText(GetLastError()));
+        if (created) {
+            CloseHandle(info.hThread);
+
+            // 身份不符（启动时间对不上）必须拒绝，且目标必须还活着
+            Sn::TerminateRequest mismatched;
+            mismatched.pid = info.dwProcessId;
+            mismatched.expectedStartSec = 1;   // 1970 年，绝不可能匹配
+            const Sn::ActionResult refused = Sn::terminateProcessChecked(mismatched);
+            const bool stillAlive = WaitForSingleObject(info.hProcess, 0) == WAIT_TIMEOUT;
+            check(!refused.ok && refused.message.contains(QStringLiteral("易主")),
+                  QStringLiteral("结束：PID 易主时拒绝执行"), refused.message);
+            check(stillAlive, QStringLiteral("结束：身份不符时目标未被误杀"));
+
+            // 身份相符 → 必须真的退出，且返回值代表“已退出”而不是“已请求”
+            Sn::TerminateRequest request;
+            request.pid = info.dwProcessId;
+            request.expectedName = QStringLiteral("cmd.exe");
+            const Sn::ActionResult killed = Sn::terminateProcessChecked(request);
+            check(killed.ok, QStringLiteral("结束：确认目标已退出"), killed.message);
+            check(WaitForSingleObject(info.hProcess, 2000) == WAIT_OBJECT_0,
+                  QStringLiteral("结束：目标句柄确实已 signaled"));
+            DWORD exitCode = 0;
+            GetExitCodeProcess(info.hProcess, &exitCode);
+            check(exitCode != STILL_ACTIVE, QStringLiteral("结束：退出码不再是 STILL_ACTIVE"),
+                  QString::number(exitCode));
+            CloseHandle(info.hProcess);
+        }
+    }
+
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))
         << "（失败 " << g_failures << " 项）\n";
     out.flush();
