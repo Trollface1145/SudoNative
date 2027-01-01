@@ -190,6 +190,11 @@ void ResourcePage::buildUi()
     rescan->setCursor(Qt::PointingHandCursor);
     rescan->setToolTip(QStringLiteral("重新枚举卷、物理磁盘、SMART 与网卡"));
     headerLayout->addWidget(rescan);
+
+    auto* refreshNowButton = new QPushButton(QStringLiteral("立即刷新"), header);
+    refreshNowButton->setCursor(Qt::PointingHandCursor);
+    refreshNowButton->setToolTip(QStringLiteral("不等下一个采样周期，马上采一次 CPU / 内存 / 磁盘 / 网络"));
+    headerLayout->addWidget(refreshNowButton);
     root->addWidget(header);
 
     m_tabs = new QTabWidget(this);
@@ -217,6 +222,7 @@ void ResourcePage::buildUi()
     });
 
     connect(rescan, &QPushButton::clicked, this, &ResourcePage::refreshHardwareDetails);
+    connect(refreshNowButton, &QPushButton::clicked, this, &ResourcePage::refreshNow);
     refreshHardwareDetails();
 }
 

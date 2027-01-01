@@ -84,15 +84,18 @@ void ProcessPage::buildUi()
     m_pauseButton = pauseButton;
     toolbarLayout->addWidget(pauseButton);
 
-    auto* refreshButton = new QPushButton(QStringLiteral("刷新一次"), toolbar);
+    auto* refreshButton = new QPushButton(QStringLiteral("立即刷新"), toolbar);
     refreshButton->setCursor(Qt::PointingHandCursor);
+    refreshButton->setToolTip(QStringLiteral("不等下一个采样周期，马上采集一次并重画列表与曲线"));
     toolbarLayout->addWidget(refreshButton);
 
     m_intervalBox = new QComboBox(toolbar);
     m_intervalBox->addItem(QStringLiteral("1 秒"), 1000);
     m_intervalBox->addItem(QStringLiteral("2 秒"), 2000);
     m_intervalBox->addItem(QStringLiteral("5 秒"), 5000);
-    m_intervalBox->setMaximumWidth(104);
+    // 以前用 setMaximumWidth(104) 把「1 秒」挤成半截，这里按内容给宽度
+    m_intervalBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_intervalBox->setMinimumWidth(96);
     toolbarLayout->addWidget(m_intervalBox);
 
     m_categoryBox = new QComboBox(toolbar);

@@ -22,6 +22,7 @@
 #include "UI/MainWindow.h"
 #include "UI/MemoryEditorDialog.h"
 #include "UI/ProcessPage.h"
+#include "UI/Theme.h"
 #include "UI/ToolsPages.h"
 
 int main(int argc, char** argv)
@@ -32,6 +33,12 @@ int main(int argc, char** argv)
 
     QApplication app(argc, argv);
     Sn::AppSettings::initialize();
+
+    const QStringList args = app.arguments();
+    // -dark：暗色主题出图，用来核对选中高亮在深色底上到底看不看得清
+    // （MainWindow 构造时会按设置重新应用主题，所以必须改设置而不是直接改 Theme 状态）
+    if (args.contains(QStringLiteral("-dark")))
+        Sn::AppSettings::setDarkMode(true);
 
     QTextStream out(stdout);
     out.setEncoding(QStringConverter::Utf8);
@@ -51,7 +58,6 @@ int main(int argc, char** argv)
     }
 
     QString outputDir;
-    const QStringList args = app.arguments();
     const int outIndex = args.indexOf(QStringLiteral("-o"));
     if (outIndex > 0 && outIndex + 1 < args.size())
         outputDir = args.at(outIndex + 1);
@@ -203,6 +209,49 @@ int main(int argc, char** argv)
         if (!outputDir.isEmpty() && !shot.isNull()) {
             QDir().mkpath(outputDir);
             shot.save(QDir(outputDir).filePath(QStringLiteral("page_%1.png").arg(index)));
+
+            // 选中态截图：暗色主题下选中行必须看得清（选中色跟背景糊在一起就是回归）
+            QAbstractItemView* selView = page->findChild<QTreeView*>();
+            if (!selView)
+                selView = page->findChild<QTableWidget*>();
+            if (selView && selView->model() && selView->model()->rowCount() > 0) {
+                const QModelIndex firstRow = selView->model()->index(0, 0);
+                selView->setCurrentIndex(firstRow);
+                selView->setFocus();
+                app.processEvents();
+                const QPixmap selShot = page->grab();
+                if (!selShot.isNull())
+                    selShot.save(QDir(outputDir).filePath(QStringLiteral("page_%1_selected.png").arg(index)));
+
+                // 再选一个明细行（应用瞄准镜选中的就是这种行）
+                if (selView->model()->rowCount(firstRow) > 0) {
+                    selView->setCurrentIndex(selView->model()->index(0, 0, firstRow));
+                    app.processEvents();
+                    const QPixmap rowShot = page->grab();
+                    if (!rowShot.isNull())
+                        rowShot.save(QDir(outputDir).filePath(
+                            QStringLiteral("page_%1_selected_row.png").arg(index)));
+                }
+            }
+
+            // 网络页逐个子标签留图：抓包 / ARP / DNS 都得能看
+            if (QString::fromLatin1(page->metaObject()->className()) == QStringLiteral("Sn::NetworkPage")) {
+                if (auto* tabs = page->findChild<QTabWidget*>()) {
+                    for (int tab = 0; tab < tabs->count(); ++tab) {
+                        tabs->setCurrentIndex(tab);
+                        for (int tick = 0; tick < 25; ++tick) {
+                            QThread::msleep(20);
+                            app.processEvents();
+                        }
+                        const QPixmap tabShot = page->grab();
+                        if (!tabShot.isNull())
+                            tabShot.save(QDir(outputDir).filePath(
+                                QStringLiteral("page_%1_tab%2.png").arg(index).arg(tab)));
+                    }
+                    tabs->setCurrentIndex(0);
+                    app.processEvents();
+                }
+            }
 
             // 窗口管理页额外留一张“展开缩略图”的对照图，证明点开才有、且能关掉
             if (thumbToggle && page->findChild<Sn::WindowManagerPage*>()) {

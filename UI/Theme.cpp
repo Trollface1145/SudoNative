@@ -604,6 +604,27 @@ QLabel#ChipMuted {
     color: #C7D3E3;
     border: 1px solid rgba(148, 163, 184, 0.4);
 }
+
+/* 暗色下 12% 的蓝色选中几乎看不见（应用瞄准镜选中进程后尤其明显），单独加强 */
+QTreeView, QListView, QTableView, QTableWidget {
+    selection-background-color: #2F4C86;
+    selection-color: #FFFFFF;
+}
+QTreeView::item:selected, QListView::item:selected,
+QTableView::item:selected, QTableWidget::item:selected {
+    background-color: #2F4C86;
+    color: #FFFFFF;
+}
+QTreeView::item:selected:!active, QListView::item:selected:!active,
+QTableView::item:selected:!active, QTableWidget::item:selected:!active {
+    background-color: #28406F;
+    color: #E8EEF9;
+}
+QTreeView::item:selected:focus, QListView::item:selected:focus,
+QTableView::item:selected:focus, QTableWidget::item:selected:focus {
+    background-color: #365AA0;
+    color: #FFFFFF;
+}
 )");
     }
     return sheet;

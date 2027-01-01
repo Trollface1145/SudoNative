@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFile>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -21,7 +22,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSpinBox>
@@ -39,6 +42,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <thread>
 
 #include "Core/AuditLog.h"
 #include "Core/DriverHost.h"
@@ -47,10 +51,12 @@
 #include "Core/KernelLink.h"
 #include "Core/KernelMonitor.h"
 #include "Core/NetExtra.h"
+#include "Core/PacketCapture.h"
 #include "Core/Privilege.h"
 #include "Core/ProcessDebug.h"
 #include "Core/ReadOnlyQueries.h"
 #include "Core/RemoteHook.h"
+#include "Core/Settings.h"
 #include "UI/DangerDialogs.h"
 #include "UI/Dialogs.h"
 #include "UI/GearboxDialog.h"
@@ -1178,14 +1184,16 @@ NetworkPage::NetworkPage(QWidget* parent)
     headerLayout->addWidget(chip);
     headerLayout->addStretch(1);
 
-    auto* refreshButton = new QPushButton(QStringLiteral("刷新"), header);
+    auto* refreshButton = new QPushButton(QStringLiteral("立即刷新"), header);
     refreshButton->setCursor(Qt::PointingHandCursor);
+    refreshButton->setToolTip(QStringLiteral("立刻刷新当前子页（连接列表 / ARP / DNS / 抓包）"));
     headerLayout->addWidget(refreshButton);
     root->addWidget(header);
 
     root->addWidget(hintLabel(
         QStringLiteral("连接列表来自 GetExtendedTcpTable（每 3 秒刷新）；"
-                       "“抓包采集”是用户态连接快照差分，只记录新建连接，不做数据包级捕获（需要 WFP 驱动）；"
+                       "“抓包采集”是 RAW socket + SIO_RCVALL 的包级采集（需要管理员，只抓 IPv4 单播），"
+                       "选中报文可以分析字段、改写载荷重算校验和后再发送，也可以下发规则阻断；"
                        "“请求构建”可直接发出 HTTP 请求用于验证接口。"),
         this));
 
@@ -1200,15 +1208,19 @@ NetworkPage::NetworkPage(QWidget* parent)
     m_tabs->addTab(buildRequestTab(), QStringLiteral("请求构建"));
     root->addWidget(m_tabs, 1);
 
-    connect(refreshButton, &QPushButton::clicked, this, &NetworkPage::refresh);
+    connect(refreshButton, &QPushButton::clicked, this, &NetworkPage::refreshCurrentTab);
 
     m_timer = new QTimer(this);
     m_timer->setInterval(3000);
-    connect(m_timer, &QTimer::timeout, this, &NetworkPage::refresh);
+    // 只自动刷新连接列表；ARP / DNS / 抓包按需刷新（DNS 要拉 PowerShell，不能每 3 秒来一次）
+    connect(m_timer, &QTimer::timeout, this, [this]() {
+        if (m_tabs && m_tabs->currentIndex() == 0)
+            refresh();
+    });
 
-    m_captureTimer = new QTimer(this);
-    m_captureTimer->setInterval(2000);
-    connect(m_captureTimer, &QTimer::timeout, this, &NetworkPage::captureTick);
+    m_packetTimer = new QTimer(this);
+    m_packetTimer->setInterval(400);
+    connect(m_packetTimer, &QTimer::timeout, this, &NetworkPage::pollPackets);
 }
 
 QWidget* NetworkPage::buildConnectionTab()
@@ -1254,19 +1266,26 @@ void NetworkPage::showConnectionDetail(int row)
     QMessageBox::information(this, QStringLiteral("连接详情"), lines.join(QLatin1Char('\n')));
 }
 
-void NetworkPage::showCaptureDetail(int row)
+void NetworkPage::refreshCurrentTab()
 {
-    if (row < 0 || !m_captureTable)
+    if (!m_tabs)
         return;
-    QStringList lines;
-    const QStringList titles = { QStringLiteral("时间"), QStringLiteral("协议"), QStringLiteral("本地"),
-                                 QStringLiteral("远端"), QStringLiteral("状态"), QStringLiteral("PID"),
-                                 QStringLiteral("进程") };
-    for (int column = 0; column < m_captureTable->columnCount() && column < titles.size(); ++column) {
-        const QTableWidgetItem* item = m_captureTable->item(row, column);
-        lines << QStringLiteral("%1：%2").arg(titles.at(column), item ? item->text() : QStringLiteral("—"));
+    switch (m_tabs->currentIndex()) {
+    case 0:
+        refresh();
+        break;
+    case 2:
+        refreshArp();
+        break;
+    case 3:
+        refreshDns();
+        break;
+    case 1:
+        pollPackets();
+        break;
+    default:
+        break;
     }
-    QMessageBox::information(this, QStringLiteral("抓包事件详情"), lines.join(QLatin1Char('\n')));
 }
 
 QWidget* NetworkPage::buildArpTab()
@@ -1331,12 +1350,14 @@ QWidget* NetworkPage::buildDnsTab()
     rowLayout->addStretch(1);
     layout->addWidget(row);
 
-    m_dnsSummary = hintLabel(QStringLiteral("读取本机 DNS 客户端缓存（DnsGetCacheDataTable），只列出 A / AAAA / CNAME。"),
+    m_dnsSummary = hintLabel(QStringLiteral("读取本机 DNS 客户端缓存（Get-DnsClientCache），只列出有解析数据的条目。"),
                              host);
     layout->addWidget(m_dnsSummary);
 
     m_dnsTable = createTable(host, { QStringLiteral("名称"), QStringLiteral("类型"),
                                      QStringLiteral("数据"), QStringLiteral("TTL") });
+    // 名称列要给足（domain 名一压缩就成了“github.de…”），数据列也放宽
+    applyColumnWidths(m_dnsTable, { 320, 90, 300, 90 }, 2);
     layout->addWidget(m_dnsTable, 1);
 
     connect(refresh, &QPushButton::clicked, this, &NetworkPage::refreshDns);
@@ -1346,8 +1367,29 @@ QWidget* NetworkPage::buildDnsTab()
 
 void NetworkPage::refreshDns()
 {
-    QString error;
-    const QVector<DnsCacheEntry> entries = queryDnsCache(&error);
+    if (m_dnsBusy)
+        return;
+    // Get-DnsClientCache 要拉起一次 PowerShell（本机实测 5–8 秒），放到后台线程，
+    // 主界面不能为了一个 DNS 面板卡住
+    m_dnsBusy = true;
+    m_dnsSummary->setText(QStringLiteral("正在读取 DNS 客户端缓存…（首次大约 5–10 秒）"));
+
+    QPointer<NetworkPage> guard(this);
+    std::thread([guard]() {
+        QString error;
+        const QVector<DnsCacheEntry> entries = queryDnsCache(&error);
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(guard, [guard, entries, error]() {
+            if (guard)
+                guard->applyDnsEntries(entries, error);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void NetworkPage::applyDnsEntries(const QVector<DnsCacheEntry>& entries, const QString& error)
+{
+    m_dnsBusy = false;
     m_dnsTable->setRowCount(entries.size());
     for (int row = 0; row < entries.size(); ++row) {
         const DnsCacheEntry& entry = entries.at(row);
@@ -1439,44 +1481,452 @@ QWidget* NetworkPage::buildCaptureTab()
     rowLayout->setContentsMargins(0, 0, 0, 0);
     rowLayout->setSpacing(8);
 
-    m_captureButton = new QPushButton(QStringLiteral("开始采集"), row);
-    m_captureButton->setCheckable(true);
-    m_captureButton->setCursor(Qt::PointingHandCursor);
+    m_captureInterface = new QComboBox(row);
+    m_captureInterface->setMinimumWidth(300);
+    m_captureInterface->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    rowLayout->addWidget(m_captureInterface);
+
+    m_packetButton = new QPushButton(QStringLiteral("开始抓包"), row);
+    m_packetButton->setCheckable(true);
+    m_packetButton->setCursor(Qt::PointingHandCursor);
+    auto* refreshButton = new QPushButton(QStringLiteral("立即刷新"), row);
+    refreshButton->setCursor(Qt::PointingHandCursor);
+    refreshButton->setToolTip(QStringLiteral("马上把已收下的报文拉进列表，不等下一个轮询周期"));
     auto* clearButton = new QPushButton(QStringLiteral("清空"), row);
     clearButton->setCursor(Qt::PointingHandCursor);
-    rowLayout->addWidget(m_captureButton);
+
+    rowLayout->addWidget(m_packetButton);
+    rowLayout->addWidget(refreshButton);
     rowLayout->addWidget(clearButton);
     rowLayout->addStretch(1);
     layout->addWidget(row);
 
-    m_captureSummary = hintLabel(QStringLiteral("未开始采集。每 2 秒取一次连接快照，只记录新出现的连接。"), host);
-    layout->addWidget(m_captureSummary);
+    m_packetSummary = hintLabel(QStringLiteral("未开始抓包。"), host);
+    layout->addWidget(m_packetSummary);
 
-    m_captureTable = createTable(host, { QStringLiteral("时间"), QStringLiteral("协议"), QStringLiteral("本地"),
-                                         QStringLiteral("远端"), QStringLiteral("状态"), QStringLiteral("PID"),
-                                         QStringLiteral("进程") });
-    layout->addWidget(m_captureTable, 1);
-    connect(m_captureTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-        showCaptureDetail(row);
+    auto* actionRow = new QWidget(host);
+    auto* actionLayout = new QHBoxLayout(actionRow);
+    actionLayout->setContentsMargins(0, 0, 0, 0);
+    actionLayout->setSpacing(8);
+    auto* analyzeButton = new QPushButton(QStringLiteral("分析选中报文"), actionRow);
+    analyzeButton->setCursor(Qt::PointingHandCursor);
+    analyzeButton->setToolTip(QStringLiteral("解析 IP / TCP / UDP / ICMP 字段、应用层特征与载荷十六进制"));
+    auto* rewriteButton = new QPushButton(QStringLiteral("改写载荷并重放"), actionRow);
+    rewriteButton->setProperty("danger", true);
+    rewriteButton->setCursor(Qt::PointingHandCursor);
+    rewriteButton->setToolTip(QStringLiteral("替换传输层载荷、重算 IP / TCP / UDP 校验和，可导出或直接发送（需完全模式 + 管理员）"));
+    auto* blockButton = new QPushButton(QStringLiteral("阻断该连接"), actionRow);
+    blockButton->setProperty("danger", true);
+    blockButton->setCursor(Qt::PointingHandCursor);
+    blockButton->setToolTip(QStringLiteral("按协议 + 远端端口下发 WFP 出站阻断规则（用户态，动态生效，不需要驱动）"));
+    auto* unblockButton = new QPushButton(QStringLiteral("解除全部阻断"), actionRow);
+    unblockButton->setCursor(Qt::PointingHandCursor);
+    unblockButton->setToolTip(QStringLiteral("删除本程序下发的全部 WFP 阻断规则"));
+    actionLayout->addWidget(analyzeButton);
+    actionLayout->addWidget(rewriteButton);
+    actionLayout->addWidget(blockButton);
+    actionLayout->addWidget(unblockButton);
+    actionLayout->addStretch(1);
+    layout->addWidget(actionRow);
+
+    m_blockerStatus = hintLabel(QStringLiteral("当前无阻断规则"), host);
+    layout->addWidget(m_blockerStatus);
+
+    m_packetTable = createTable(host, { QStringLiteral("序号"), QStringLiteral("时间"),
+                                         QStringLiteral("协议"), QStringLiteral("源"),
+                                         QStringLiteral("目的"), QStringLiteral("长度"),
+                                         QStringLiteral("摘要") });
+    // 摘要列拉伸铺满，别在暗色主题下留一条白边
+    applyColumnWidths(m_packetTable, { 70, 96, 64, 170, 170, 64 }, 6);
+    layout->addWidget(m_packetTable, 1);
+    connect(m_packetTable, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
+        analyzeSelectedPacket();
     });
 
-    connect(m_captureButton, &QPushButton::toggled, this, [this](bool checked) {
-        m_captureButton->setText(checked ? QStringLiteral("停止采集") : QStringLiteral("开始采集"));
-        if (checked) {
-            m_captureTimer->start();
-            captureTick();
-        } else {
-            m_captureTimer->stop();
-        }
+    connect(m_packetButton, &QPushButton::toggled, this, [this](bool checked) {
+        m_packetButton->setText(checked ? QStringLiteral("停止抓包") : QStringLiteral("开始抓包"));
+        if (checked)
+            togglePacketCapture();
     });
+    connect(refreshButton, &QPushButton::clicked, this, &NetworkPage::pollPackets);
+    connect(clearButton, &QPushButton::clicked, this, &NetworkPage::clearPackets);
+    connect(analyzeButton, &QPushButton::clicked, this, &NetworkPage::analyzeSelectedPacket);
+    connect(rewriteButton, &QPushButton::clicked, this, &NetworkPage::rewriteSelectedPacket);
+    connect(blockButton, &QPushButton::clicked, this, &NetworkPage::blockSelectedPacket);
+    connect(unblockButton, &QPushButton::clicked, this, &NetworkPage::clearAllBlocks);
 
-    connect(clearButton, &QPushButton::clicked, this, [this]() {
-        m_captureTable->setRowCount(0);
-        m_seenConnections.clear();
-        m_captureSummary->setText(QStringLiteral("已清空，采集基线同时重置。"));
-    });
+    // 网卡列表按需刷新：权限不足时也把原因写清楚
+    QString error;
+    const QVector<CaptureInterface> interfaces = listCaptureInterfaces(&error);
+    for (const CaptureInterface& entry : interfaces) {
+        m_captureInterface->addItem(QStringLiteral("%1 · %2").arg(entry.address, entry.name), entry.address);
+    }
+    if (interfaces.isEmpty()) {
+        m_captureInterface->addItem(QStringLiteral("（没有可用 IPv4 网卡）"), QString());
+        m_captureError = error;
+    }
     return host;
 }
+
+void NetworkPage::togglePacketCapture()
+{
+    if (m_capture.isRunning()) {
+        m_capture.stop();
+        m_packetTimer->stop();
+        pollPackets();
+        m_packetSummary->setText(QStringLiteral("已停止抓包，共收到 %1 个报文（丢弃 %2 个）。")
+                                     .arg(m_capture.capturedCount())
+                                     .arg(m_capture.droppedCount()));
+        return;
+    }
+
+    const QString address = m_captureInterface->currentData().toString();
+    if (address.isEmpty()) {
+        m_packetSummary->setText(m_captureError.isEmpty()
+                                     ? QStringLiteral("没有可用网卡地址，无法抓包。")
+                                     : m_captureError);
+        m_packetButton->setChecked(false);
+        return;
+    }
+
+    QString error;
+    if (!m_capture.start(address, &error)) {
+        m_packetSummary->setText(error);
+        m_packetButton->setChecked(false);
+        AuditLog::instance().record(QStringLiteral("packet-capture-start"), 0, address, false, 0, error);
+        return;
+    }
+
+    m_packetTimer->start();
+    m_packetSummary->setText(QStringLiteral("正在抓包：%1（RAW socket + SIO_RCVALL，只抓 IPv4 单播，不抓回环）").arg(address));
+    AuditLog::instance().record(QStringLiteral("packet-capture-start"), 0, address, true, 0,
+                                QStringLiteral("RAW socket 抓包开始"));
+}
+
+void NetworkPage::pollPackets()
+{
+    if (!m_capture.isRunning() && m_capture.capturedCount() == 0 && m_packets.isEmpty())
+        return;
+
+    const QVector<CapturedPacket> fresh = m_capture.drain(300);
+    const QString stampFormat = QStringLiteral("HH:mm:ss");
+    for (const CapturedPacket& packet : fresh) {
+        m_packets.push_back(packet);
+        const int row = m_packetTable->rowCount();
+        m_packetTable->insertRow(row);
+        m_packetTable->setItem(row, 0, new QTableWidgetItem(QString::number(packet.serial)));
+        m_packetTable->setItem(row, 1, new QTableWidgetItem(
+                                            QDateTime::fromMSecsSinceEpoch(packet.timestampMs).toString(stampFormat)));
+        m_packetTable->setItem(row, 2, new QTableWidgetItem(packet.protocolText));
+        m_packetTable->setItem(row, 3, new QTableWidgetItem(QStringLiteral("%1:%2")
+                                                                .arg(packet.sourceAddress)
+                                                                .arg(packet.sourcePort)));
+        m_packetTable->setItem(row, 4, new QTableWidgetItem(QStringLiteral("%1:%2")
+                                                                .arg(packet.destinationAddress)
+                                                                .arg(packet.destinationPort)));
+        m_packetTable->setItem(row, 5, new QTableWidgetItem(QString::number(packet.ipLength)));
+        m_packetTable->setItem(row, 6, new QTableWidgetItem(packet.summary));
+    }
+
+    // 表格上限 800 行，超出丢最旧（同时丢掉对应的报文副本）
+    while (m_packetTable->rowCount() > 800) {
+        m_packetTable->removeRow(0);
+        if (!m_packets.isEmpty())
+            m_packets.removeFirst();
+    }
+
+    updatePacketSummary();
+}
+
+void NetworkPage::updatePacketSummary()
+{
+    if (!m_packetTable)
+        return;
+    if (m_capture.isRunning()) {
+        m_packetSummary->setText(QStringLiteral("抓包中 · 已收到 %1 个报文 · 列表 %2 条 · 缓冲丢弃 %3")
+                                     .arg(m_capture.capturedCount())
+                                     .arg(m_packetTable->rowCount())
+                                     .arg(m_capture.droppedCount()));
+    } else if (m_packetTable->rowCount() > 0) {
+        m_packetSummary->setText(QStringLiteral("未抓包 · 列表保留 %1 条历史报文（双击可分析）")
+                                     .arg(m_packetTable->rowCount()));
+    }
+}
+
+void NetworkPage::clearPackets()
+{
+    m_packetTable->setRowCount(0);
+    m_packets.clear();
+    m_capture.drain(100000);
+    m_packetSummary->setText(m_capture.isRunning() ? QStringLiteral("已清空，抓包仍在继续。")
+                                                   : QStringLiteral("已清空。"));
+}
+
+void NetworkPage::analyzeSelectedPacket()
+{
+    const int row = m_packetTable->currentRow();
+    if (row < 0 || row >= m_packets.size()) {
+        QMessageBox::information(this, QStringLiteral("分析报文"),
+                                 QStringLiteral("请先在列表里选中一个报文（或双击某一行）。"));
+        return;
+    }
+    const CapturedPacket& packet = m_packets.at(row);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("报文分析 · #%1").arg(packet.serial));
+    dialog.resize(760, 560);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* header = new QLabel(QStringLiteral("%1 · %2 字节 · 载荷 %3 字节")
+                                  .arg(packet.summary)
+                                  .arg(packet.raw.size())
+                                  .arg(packet.payload.size()),
+                              &dialog);
+    header->setObjectName(QStringLiteral("HintText"));
+    header->setWordWrap(true);
+    layout->addWidget(header);
+
+    auto* text = new QPlainTextEdit(&dialog);
+    text->setReadOnly(true);
+    text->setPlainText(packet.analysis);
+    layout->addWidget(text, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto* save = buttons->addButton(QStringLiteral("导出原始报文…"), QDialogButtonBox::ActionRole);
+    connect(save, &QPushButton::clicked, &dialog, [this, packet]() {
+        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存原始报文"),
+                                                          QStringLiteral("packet-%1.bin").arg(packet.serial),
+                                                          QStringLiteral("二进制 (*.bin);;全部文件 (*)"));
+        if (path.isEmpty())
+            return;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {
+            QMessageBox::warning(this, QStringLiteral("保存失败"), file.errorString());
+            return;
+        }
+        file.write(packet.raw);
+        file.close();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void NetworkPage::rewriteSelectedPacket()
+{
+    const int row = m_packetTable->currentRow();
+    if (row < 0 || row >= m_packets.size()) {
+        QMessageBox::information(this, QStringLiteral("改写报文"),
+                                 QStringLiteral("请先在列表里选中一个报文。"));
+        return;
+    }
+    const CapturedPacket packet = m_packets.at(row);
+    if (packet.transportHeaderLength <= 0) {
+        QMessageBox::information(this, QStringLiteral("改写报文"),
+                                 QStringLiteral("%1 报文没有可改写的传输层载荷（只支持 TCP / UDP）。")
+                                     .arg(packet.protocolText));
+        return;
+    }
+    if (!AppSettings::fullMode()) {
+        QMessageBox::information(this, QStringLiteral("改写报文"),
+                                 QStringLiteral("改写与重放属于处置能力，只在完全模式下开放。"
+                                                "请先在顶栏切换到完全模式（安全模式下这一项是只读的）。"));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("改写载荷 · #%1").arg(packet.serial));
+    dialog.resize(760, 560);
+    auto* layout = new QVBoxLayout(&dialog);
+
+    auto* hint = new QLabel(
+        QStringLiteral("原始：%1\n载荷 %2 字节。下面改的是传输层载荷（TCP/UDP 头保持原样），"
+                       "保存时会重算 IP 校验和与 TCP/UDP 校验和。")
+            .arg(packet.summary)
+            .arg(packet.payload.size()),
+        &dialog);
+    hint->setObjectName(QStringLiteral("HintText"));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto* modeRow = new QWidget(&dialog);
+    auto* modeLayout = new QHBoxLayout(modeRow);
+    modeLayout->setContentsMargins(0, 0, 0, 0);
+    modeLayout->setSpacing(8);
+    modeLayout->addWidget(new QLabel(QStringLiteral("编辑方式"), modeRow));
+    auto* mode = new QComboBox(modeRow);
+    mode->addItem(QStringLiteral("十六进制"));
+    mode->addItem(QStringLiteral("文本（UTF-8）"));
+    modeLayout->addWidget(mode);
+    modeLayout->addStretch(1);
+    layout->addWidget(modeRow);
+
+    auto* editor = new QPlainTextEdit(&dialog);
+    editor->setPlainText(QString::fromLatin1(packet.payload.toHex(' ').toUpper()));
+    layout->addWidget(editor, 1);
+
+    auto* status = new QLabel(QStringLiteral("尚未做任何改写。"), &dialog);
+    status->setObjectName(QStringLiteral("HintText"));
+    status->setWordWrap(true);
+    layout->addWidget(status);
+
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* checksumButton = buttons->addButton(QStringLiteral("重算校验和"), QDialogButtonBox::ActionRole);
+    auto* exportButton = buttons->addButton(QStringLiteral("导出改写后报文…"), QDialogButtonBox::ActionRole);
+    auto* sendButton = buttons->addButton(QStringLiteral("改写并发送"), QDialogButtonBox::AcceptRole);
+    auto* cancelButton = buttons->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+
+    auto currentPayload = [&](QByteArray* out) {
+        if (mode->currentIndex() == 0) {
+            QString hex = editor->toPlainText();
+            hex.remove(QRegularExpression(QStringLiteral("[^0-9A-Fa-f]")));
+            if (hex.size() % 2 != 0) {
+                status->setText(QStringLiteral("十六进制位数必须是偶数。"));
+                return false;
+            }
+            *out = QByteArray::fromHex(hex.toLatin1());
+        } else {
+            *out = editor->toPlainText().toUtf8();
+        }
+        return true;
+    };
+
+    connect(mode, &QComboBox::currentIndexChanged, &dialog, [editor, mode, &packet](int index) {
+        if (index == 0)
+            editor->setPlainText(QString::fromLatin1(packet.payload.toHex(' ').toUpper()));
+        else
+            editor->setPlainText(QString::fromUtf8(packet.payload));
+    });
+
+    connect(checksumButton, &QPushButton::clicked, &dialog, [&]() {
+        QByteArray payload;
+        if (!currentPayload(&payload))
+            return;
+        const RewriteResult result = rewritePacketPayload(packet, payload, m_capture.boundAddress(), false);
+        status->setText(result.ok ? result.message : QStringLiteral("校验和计算失败：%1").arg(result.message));
+    });
+
+    connect(exportButton, &QPushButton::clicked, &dialog, [&]() {
+        QByteArray payload;
+        if (!currentPayload(&payload))
+            return;
+        const RewriteResult result = rewritePacketPayload(packet, payload, m_capture.boundAddress(), false);
+        if (!result.ok) {
+            status->setText(result.message);
+            return;
+        }
+        const QString path = QFileDialog::getSaveFileName(&dialog, QStringLiteral("导出改写后报文"),
+                                                          QStringLiteral("rewritten-%1.bin").arg(packet.serial),
+                                                          QStringLiteral("二进制 (*.bin);;全部文件 (*)"));
+        if (path.isEmpty())
+            return;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {
+            status->setText(QStringLiteral("保存失败：%1").arg(file.errorString()));
+            return;
+        }
+        file.write(result.packet);
+        file.close();
+        status->setText(QStringLiteral("已导出 %1 字节到 %2").arg(result.packet.size()).arg(path));
+    });
+
+    connect(sendButton, &QPushButton::clicked, &dialog, [&]() {
+        QByteArray payload;
+        if (!currentPayload(&payload))
+            return;
+        if (QMessageBox::question(&dialog, QStringLiteral("改写并发送"),
+                                  QStringLiteral("会把改写后的报文从本机发出（RAW socket + IP_HDRINCL）。"
+                                                 "这只作用于本机，仅用于你自己的抓包实验与协议调试，继续？"))
+            != QMessageBox::Yes)
+            return;
+        const QString bindAddress = m_capture.boundAddress().isEmpty()
+                                        ? packet.sourceAddress
+                                        : m_capture.boundAddress();
+        const RewriteResult result = rewritePacketPayload(packet, payload, bindAddress, true);
+        status->setText(result.message);
+        AuditLog::instance().record(QStringLiteral("packet-rewrite-send"), 0,
+                                    QStringLiteral("%1:%2 → %3:%4")
+                                        .arg(packet.sourceAddress)
+                                        .arg(packet.sourcePort)
+                                        .arg(packet.destinationAddress)
+                                        .arg(packet.destinationPort),
+                                    result.ok, 0, result.message);
+        if (result.ok)
+            dialog.accept();
+    });
+
+    connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+    dialog.exec();
+}
+
+void NetworkPage::blockSelectedPacket()
+{
+    const int row = m_packetTable->currentRow();
+    if (row < 0 || row >= m_packets.size()) {
+        QMessageBox::information(this, QStringLiteral("阻断连接"),
+                                 QStringLiteral("请先在列表里选中一个报文。"));
+        return;
+    }
+    const CapturedPacket packet = m_packets.at(row);
+    if (packet.protocol != 6 && packet.protocol != 17) {
+        QMessageBox::information(this, QStringLiteral("阻断连接"),
+                                 QStringLiteral("%1 报文没有端口，SnFlow 规则按协议 + 目标端口匹配，无法下发。")
+                                     .arg(packet.protocolText));
+        return;
+    }
+    if (!AppSettings::fullMode()) {
+        QMessageBox::information(this, QStringLiteral("阻断连接"),
+                                 QStringLiteral("阻断属于处置能力，只在完全模式下开放。"));
+        return;
+    }
+
+    if (QMessageBox::question(this, QStringLiteral("下发阻断规则"),
+                              QStringLiteral("按 %1 + 远端端口 %2 阻断出站连接（作用范围是本机全部进程，"
+                                             "动态规则，本程序退出或点「解除全部阻断」即撤销）。继续？")
+                                  .arg(packet.protocolText)
+                                  .arg(packet.destinationPort))
+        != QMessageBox::Yes)
+        return;
+
+    QString blockError;
+    const bool blocked = m_blocker.addRule(packet.protocol, packet.destinationPort, &blockError);
+    updateBlockStatus();
+    if (blocked) {
+        QMessageBox::information(this, QStringLiteral("阻断连接"),
+                                 QStringLiteral("规则已生效：%1\n%2")
+                                     .arg(blockError, m_blocker.lastError()));
+    } else {
+        QMessageBox::warning(this, QStringLiteral("阻断连接"), blockError);
+    }
+    AuditLog::instance().record(QStringLiteral("flow-block-rule"), 0,
+                                QStringLiteral("%1/%2").arg(packet.protocol).arg(packet.destinationPort),
+                                blocked, 0, blocked ? m_blocker.lastError() : blockError);
+}
+
+void NetworkPage::clearAllBlocks()
+{
+    if (m_blocker.ruleCount() == 0 && !m_blocker.isOpen()) {
+        m_packetSummary->setText(QStringLiteral("当前没有生效的阻断规则。"));
+        return;
+    }
+    const int before = m_blocker.ruleCount();
+    m_blocker.clear();
+    updateBlockStatus();
+    m_packetSummary->setText(QStringLiteral("已解除 %1 条阻断规则。").arg(before));
+    AuditLog::instance().record(QStringLiteral("flow-block-clear"), 0, QString::number(before), true, 0,
+                                QStringLiteral("解除全部阻断"));
+}
+
+void NetworkPage::updateBlockStatus()
+{
+    if (!m_blockerStatus)
+        return;
+    const int count = m_blocker.ruleCount();
+    m_blockerStatus->setText(count > 0
+                                 ? QStringLiteral("阻断中：%1 条规则（出站，协议 + 远端端口）").arg(count)
+                                 : QStringLiteral("当前无阻断规则"));
+}
+
 
 QWidget* NetworkPage::buildRequestTab()
 {
@@ -1579,55 +2029,6 @@ void NetworkPage::refresh()
         m_summary->setText(error);
     else
         m_summary->setText(QStringLiteral("共 %1 条 TCP 连接").arg(connections.size()));
-}
-
-void NetworkPage::captureTick()
-{
-    QString error;
-    const QVector<TcpConnectionEntry> connections = queryTcpConnections(&error);
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
-
-    int added = 0;
-    for (const TcpConnectionEntry& entry : connections) {
-        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6")
-                                .arg(entry.pid)
-                                .arg(entry.protocol)
-                                .arg(entry.localAddress)
-                                .arg(entry.localPort)
-                                .arg(entry.remoteAddress)
-                                .arg(entry.remotePort);
-        if (m_seenConnections.contains(key))
-            continue;
-        m_seenConnections.insert(key);
-
-        const int row = m_captureTable->rowCount();
-        m_captureTable->insertRow(row);
-        m_captureTable->setItem(row, 0, new QTableWidgetItem(stamp));
-        m_captureTable->setItem(row, 1, new QTableWidgetItem(entry.protocol));
-        m_captureTable->setItem(row, 2, new QTableWidgetItem(QStringLiteral("%1:%2")
-                                                                 .arg(entry.localAddress)
-                                                                 .arg(entry.localPort)));
-        m_captureTable->setItem(row, 3, new QTableWidgetItem(QStringLiteral("%1:%2")
-                                                                 .arg(entry.remoteAddress)
-                                                                 .arg(entry.remotePort)));
-        m_captureTable->setItem(row, 4, new QTableWidgetItem(entry.state));
-        m_captureTable->setItem(row, 5, new QTableWidgetItem(QString::number(entry.pid)));
-        m_captureTable->setItem(row, 6, new QTableWidgetItem(entry.processName));
-        ++added;
-
-        // 表格上限 500 行，超出丢最旧
-        while (m_captureTable->rowCount() > 500)
-            m_captureTable->removeRow(0);
-    }
-    applyColumnWidths(m_captureTable, { 90, 70, 190, 190, 100, 72, 200 }, 6);
-
-    if (!error.isEmpty() && connections.isEmpty())
-        m_captureSummary->setText(error);
-    else
-        m_captureSummary->setText(QStringLiteral("本次新增 %1 条 · 已记录 %2 条 · 当前连接 %3 条")
-                                      .arg(added)
-                                      .arg(m_captureTable->rowCount())
-                                      .arg(connections.size()));
 }
 
 void NetworkPage::sendRequest()

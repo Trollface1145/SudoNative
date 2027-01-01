@@ -4,6 +4,11 @@
 #include <QSet>
 #include <QWidget>
 
+#include "Core/DriverHost.h"
+#include "Core/FlowBlock.h"
+#include "Core/NetExtra.h"
+#include "Core/PacketCapture.h"
+
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -98,10 +103,21 @@ private:
     QWidget* buildIcmpTab();
     void refreshArp();
     void refreshDns();
+    void applyDnsEntries(const QVector<DnsCacheEntry>& entries, const QString& error);
     void runPing();
     void showConnectionDetail(int row);
-    void showCaptureDetail(int row);
-    void captureTick();
+    void refreshCurrentTab();
+
+    // 抓包（RAW socket + SIO_RCVALL，真报文）
+    void togglePacketCapture();
+    void pollPackets();
+    void clearPackets();
+    void analyzeSelectedPacket();
+    void rewriteSelectedPacket();
+    void blockSelectedPacket();
+    void clearAllBlocks();
+    void updateBlockStatus();
+    void updatePacketSummary();
     void sendRequest();
     void finishRequest(QNetworkReply* reply);
 
@@ -112,18 +128,24 @@ private:
     QTableWidget* m_table = nullptr;
     QLabel* m_summary = nullptr;
 
-    // 抓包采集（用户态连接快照差分）
-    QTableWidget* m_captureTable = nullptr;
-    QLabel* m_captureSummary = nullptr;
-    QPushButton* m_captureButton = nullptr;
-    QTimer* m_captureTimer = nullptr;
-    QSet<QString> m_seenConnections;
+    // 抓包采集（包级）
+    QComboBox* m_captureInterface = nullptr;
+    QPushButton* m_packetButton = nullptr;
+    QTableWidget* m_packetTable = nullptr;
+    QLabel* m_packetSummary = nullptr;
+    QTimer* m_packetTimer = nullptr;
+    PacketCapture m_capture;
+    QVector<CapturedPacket> m_packets;   // 与表格行一一对应
+    QLabel* m_blockerStatus = nullptr;
+    WfpBlocker m_blocker;                // 用户态 WFP 阻断（不需要 SnFlow.sys）
+    QString m_captureError;
 
     // ARP / DNS / ICMP
     QTableWidget* m_arpTable = nullptr;
     QLabel* m_arpSummary = nullptr;
     QTableWidget* m_dnsTable = nullptr;
     QLabel* m_dnsSummary = nullptr;
+    bool m_dnsBusy = false;
     QLineEdit* m_pingHost = nullptr;
     QLabel* m_pingSummary = nullptr;
     QTableWidget* m_pingTable = nullptr;

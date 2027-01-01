@@ -9,6 +9,9 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 
 #include <atomic>
@@ -24,6 +27,9 @@
 #include "Core/KernelMonitor.h"
 #include "Core/DebugSession.h"
 #include "Core/NativeApi.h"
+#include "Core/NetExtra.h"
+#include "Core/FlowBlock.h"
+#include "Core/PacketCapture.h"
 #include "Core/Privilege.h"
 #include "Core/ProcessActions.h"
 #include "Core/ProcessSampler.h"
@@ -413,6 +419,154 @@ int main(int argc, char** argv)
     Sn::AppSettings::initialize();
     check(!Sn::AppSettings::settingsFilePath().isEmpty(), QStringLiteral("V2：设置文件路径"),
           Sn::AppSettings::settingsFilePath());
+
+    // 16. DNS 缓存名称不能是乱码（DNS_RECORDW.pName 是指针，不是内联字符串）
+    {
+        QString dnsError;
+        const QVector<Sn::DnsCacheEntry> dns = Sn::queryDnsCache(&dnsError);
+        check(dnsError.isEmpty(), QStringLiteral("DNS：读取缓存不报错"), dnsError);
+        int bad = 0;
+        int checked = 0;
+        for (const Sn::DnsCacheEntry& entry : dns) {
+            ++checked;
+            bool printable = !entry.name.isEmpty();
+            for (const QChar character : entry.name) {
+                if (character.unicode() < 0x20 || character.unicode() > 0x7E || character == QChar(0xFFFD))
+                    printable = false;
+            }
+            if (!printable)
+                ++bad;
+            if (checked >= 300)
+                break;
+        }
+        for (int index = 0; index < qMin(3, dns.size()); ++index)
+            info(QStringLiteral("DNS 样例：%1 → %2").arg(dns.at(index).name, dns.at(index).data));
+        check(bad == 0, QStringLiteral("DNS：缓存名称均为可打印 ASCII"),
+              QStringLiteral("%1 / %2 条异常").arg(bad).arg(checked));
+    }
+
+    // 17. 抓包：IPv4 / TCP 解码 + 校验和重算
+    {
+        QByteArray packet(40, 0);
+        packet[0] = static_cast<char>(0x45);           // IPv4，20 字节头
+        packet[2] = 0x00; packet[3] = 40;              // 总长 40（20 IP + 20 TCP）
+        packet[8] = 64;                                // TTL
+        packet[9] = 6;                                 // TCP
+        const quint8 src[4] = { 192, 168, 1, 10 };
+        const quint8 dst[4] = { 93, 184, 216, 34 };
+        for (int index = 0; index < 4; ++index) {
+            packet[12 + index] = static_cast<char>(src[index]);
+            packet[16 + index] = static_cast<char>(dst[index]);
+        }
+        packet[20] = 0xC3; packet[21] = 0x50;          // 源端口 50000
+        packet[22] = 0x01; packet[23] = 0xBB;          // 目标端口 443
+        packet[32] = static_cast<char>(0x50);          // 数据偏移 20 字节
+        packet[33] = 0x02;                             // SYN
+
+        const Sn::CapturedPacket decoded = Sn::decodeIpv4Packet(packet, 7);
+        check(decoded.protocolText == QStringLiteral("TCP"), QStringLiteral("抓包：协议识别"));
+        check(decoded.sourceAddress == QStringLiteral("192.168.1.10")
+                  && decoded.destinationAddress == QStringLiteral("93.184.216.34"),
+              QStringLiteral("抓包：地址解析"),
+              QStringLiteral("%1 → %2").arg(decoded.sourceAddress, decoded.destinationAddress));
+        check(decoded.sourcePort == 50000 && decoded.destinationPort == 443,
+              QStringLiteral("抓包：端口解析"),
+              QStringLiteral("%1 → %2").arg(decoded.sourcePort).arg(decoded.destinationPort));
+        check(decoded.flagsText.contains(QStringLiteral("SYN")), QStringLiteral("抓包：TCP 标志"),
+              decoded.flagsText);
+
+        const Sn::RewriteResult rewritten = Sn::rewritePacketPayload(
+            decoded, QByteArray("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), QStringLiteral("192.168.1.10"), false);
+        check(rewritten.ok, QStringLiteral("改写：重算校验和不报错"), rewritten.message);
+        if (rewritten.ok) {
+            const quint16 ipSum = Sn::computeIpChecksum(
+                reinterpret_cast<const quint8*>(rewritten.packet.constData()), 20);
+            check(ipSum == 0, QStringLiteral("改写：IP 头校验和自洽"), QStringLiteral("%1").arg(ipSum));
+            // 校验和自洽意味着整段（含伪首部）反码和为 0：把 IP 头与 TCP 段拼起来再算一次
+            QByteArray pseudo = rewritten.packet.left(20).mid(12, 8);
+            pseudo.append(static_cast<char>(0));
+            pseudo.append(static_cast<char>(6));
+            const int tcpLength = rewritten.packet.size() - 20;
+            pseudo.append(static_cast<char>((tcpLength >> 8) & 0xFF));
+            pseudo.append(static_cast<char>(tcpLength & 0xFF));
+            pseudo.append(rewritten.packet.mid(20));
+            const quint16 tcpSum = Sn::computeIpChecksum(
+                reinterpret_cast<const quint8*>(pseudo.constData()), pseudo.size());
+            check(tcpSum == 0, QStringLiteral("改写：TCP 校验和自洽"), QStringLiteral("%1").arg(tcpSum));
+            check(rewritten.packet.size() == 20 + 20 + 37, QStringLiteral("改写：报文长度"),
+                  QString::number(rewritten.packet.size()));
+        }
+    }
+
+    // 18. 抓包实测：真开一次 RAW 会话，边连接制造流量边收包（需管理员）
+    {
+        QString listError;
+        const QVector<Sn::CaptureInterface> interfaces = Sn::listCaptureInterfaces(&listError);
+        info(QStringLiteral("抓包网卡：%1 个 (%2)").arg(interfaces.size()).arg(listError));
+        if (!interfaces.isEmpty()) {
+            Sn::PacketCapture capture;
+            QString startError;
+            const bool started = capture.start(interfaces.first().address, &startError);
+            check(started, QStringLiteral("抓包：启动 RAW 会话"),
+                  QStringLiteral("%1 %2").arg(interfaces.first().name, startError));
+            if (started) {
+                for (int round = 0; round < 2; ++round) {
+                    QTcpSocket socket;
+                    socket.connectToHost(QStringLiteral("www.baidu.com"), 443);
+                    socket.waitForConnected(1500);
+                    socket.abort();
+                }
+                QThread::msleep(1200);
+                const QVector<Sn::CapturedPacket> live = capture.drain(400);
+                const quint64 total = capture.capturedCount();
+                capture.stop();
+                check(!live.isEmpty(), QStringLiteral("抓包：确实收到了真实报文"),
+                      QStringLiteral("收到=%1 丢弃=%2").arg(total).arg(capture.droppedCount()));
+                for (int index = 0; index < qMin(3, live.size()); ++index)
+                    info(QStringLiteral("报文样例：%1").arg(live.at(index).summary));
+
+                // 只有显式置 SN_SEND_TEST=1 才真的往外发一个改写报文（默认不发，免得每次冒烟都扰动网络）
+                if (qEnvironmentVariableIsSet("SN_SEND_TEST")) {
+                    for (const Sn::CapturedPacket& candidate : live) {
+                        if (candidate.protocol == 17 && !candidate.payload.isEmpty()) {
+                            const Sn::RewriteResult sent = Sn::rewritePacketPayload(
+                                candidate, candidate.payload, interfaces.first().address, true);
+                            check(sent.ok, QStringLiteral("改写：真的发出去了"), sent.message);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 19. 阻断实测：WFP 动态规则要真的挡住出站连接（本机回环上验证，不碰外网）
+    {
+        QTcpServer server;
+        const bool listening = server.listen(QHostAddress::LocalHost, 0);
+        check(listening, QStringLiteral("阻断：起本地监听"), server.errorString());
+        if (listening) {
+            const quint16 port = server.serverPort();
+            const auto connectOnce = [port]() {
+                QTcpSocket socket;
+                socket.connectToHost(QStringLiteral("127.0.0.1"), port);
+                return socket.waitForConnected(1200);
+            };
+            check(connectOnce(), QStringLiteral("阻断：下发前能连上"));
+            Sn::WfpBlocker blocker;
+            QString blockError;
+            const bool added = blocker.addRule(6, port, &blockError);
+            check(added, QStringLiteral("阻断：下发 WFP 规则"), blockError);
+            if (added) {
+                const bool connectedWhileBlocked = connectOnce();
+                check(!connectedWhileBlocked, QStringLiteral("阻断：规则生效后连不上"),
+                      connectedWhileBlocked ? QStringLiteral("规则没起作用") : blocker.lastError());
+                blocker.clear();
+                check(blocker.ruleCount() == 0, QStringLiteral("阻断：解除后规则清空"));
+                check(connectOnce(), QStringLiteral("阻断：解除后恢复连通"));
+            }
+        }
+    }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))
         << "（失败 " << g_failures << " 项）\n";

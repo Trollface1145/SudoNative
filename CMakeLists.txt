@@ -77,6 +77,10 @@ set(SN_CORE_SOURCES
     Core/ProcessIntrospect.cpp
     Core/NetExtra.h
     Core/NetExtra.cpp
+    Core/PacketCapture.h
+    Core/PacketCapture.cpp
+    Core/FlowBlock.h
+    Core/FlowBlock.cpp
     Core/KernelMonitor.h
     Core/KernelMonitor.cpp
     Core/DebugSession.h
@@ -182,6 +186,7 @@ target_link_libraries(SudoNative PRIVATE
     crypt32
     bcrypt
     powrprof
+    fwpuclnt
 )
 
 if(MSVC)
@@ -218,6 +223,9 @@ if(SN_BUILD_TESTS)
         Core/KernelMonitor.cpp
         Core/DebugSession.cpp
         Core/WindowTarget.cpp
+        Core/NetExtra.cpp
+        Core/PacketCapture.cpp
+        Core/FlowBlock.cpp
     )
     target_include_directories(SnSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(SnSmoke PRIVATE
@@ -232,6 +240,7 @@ if(SN_BUILD_TESTS)
     )
     target_link_libraries(SnSmoke PRIVATE
         Qt6::Core
+        Qt6::Network
         psapi
         advapi32
         shell32
@@ -241,6 +250,7 @@ if(SN_BUILD_TESTS)
         wbemuuid
         ole32
         oleaut32
+        fwpuclnt
     )
     if(MSVC)
         target_compile_options(SnSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
@@ -310,6 +320,7 @@ if(SN_BUILD_TESTS)
         crypt32
         bcrypt
         powrprof
+        fwpuclnt
     )
     if(MSVC)
         target_compile_options(SnUiSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)

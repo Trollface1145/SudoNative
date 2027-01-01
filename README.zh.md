@@ -40,6 +40,8 @@ SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit�
 - 25 列：PID、PPID、父进程名、进程名、路径、命令行、架构、会话、完整性、保护、用户名、启动时间、
   CPU、工作集、私有字节、线程、句柄、GDI / USER、优先级、文件说明、公司、**数字签名**等。
 - 1 / 2 / 5 秒采样、暂停刷新保留历史、搜索与排序、保留选中 PID 与滚动位置。
+- 每个列表页（主页、资源、进程、网络、窗口、注册表）都有 **立即刷新**：不等下一个采样周期，马上采一次；
+  采样间隔下拉框按文字自适应宽度，「1 秒」不会被裁掉。
 - 进程详情：CPU / 磁盘（具体卷）/ 内存 / 网络 / 令牌 / 模块 / PEB 多页签（详见系统调试与 HookDriver 页）。
 
 ### 系统调试
@@ -62,9 +64,17 @@ SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit�
 ### 网络
 
 连接表（协议 / 本地 / 远端 / 状态 / PID / 进程）、**包详细信息**（五元组 + 所属进程 + 镜像路径）、
-ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 缓存（`DnsGetCacheDataTable`）、
-活主机 ICMP（`IcmpSendEcho`：往返时间 / TTL）、连接快照采集。
-内核侧另有 `SnCapture.sys`（WFP 抓包）与 `SnFlow.sys`（按协议 + 目标端口阻断）。
+ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 客户端缓存（`Get-DnsClientCache`，解析成可读的名称 / 类型 /
+数据 / TTL；冷启动 PowerShell 要 5–8 秒，所以查询放在工作线程里）、活主机 ICMP（`IcmpSendEcho`：往返时间 / TTL）。
+
+- **包级抓包**：在选定网卡上用 RAW socket + `SIO_RCVALL`（需要管理员，只抓 IPv4 单播，看不到回环）。
+  每个报文都解到 IPv4 / TCP / UDP / ICMP 头部，并识别应用层特征（HTTP 请求行 / 响应行、TLS 记录类型
+  —— **不解密**、DNS 问题名、明文特征）。选中一个报文可看完整字段分析，原始字节可导出 `.bin`。
+- **改写并重放**：用十六进制或 UTF-8 编辑传输层载荷，自动重算 IP 与 TCP/UDP 校验和，然后导出或用
+  `IP_HDRINCL` 发出。发送需要完全模式 + 管理员；失败会如实报 Win32 错误，不假装成功。
+- **阻断连接**：用动态 Windows 过滤平台（WFP）会话在 `ALE_AUTH_CONNECT_V4` 层挂「协议 + 远端端口」的
+  出站阻断过滤器（作用范围本机全部进程），**不需要签名驱动**。SudoNative 退出或点「解除全部阻断」即撤销。
+- 内核侧另有可选 `SnCapture.sys`（WFP 抓包）与 `SnFlow.sys`（流规则）。
 
 ### 内核 / 驱动（HookDriver 页）
 

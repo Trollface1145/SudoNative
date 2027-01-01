@@ -335,8 +335,9 @@ void WindowManagerPage::buildUi()
     auto* header = headerBar(this, QStringLiteral("窗口管理"), QStringLiteral("枚举 + 缩略图 + 类信息 + 属性"), false);
     auto* headerRow = headerLayout(header);
 
-    auto* refreshButton = new QPushButton(QStringLiteral("刷新窗口"), header);
+    auto* refreshButton = new QPushButton(QStringLiteral("立即刷新"), header);
     refreshButton->setCursor(Qt::PointingHandCursor);
+    refreshButton->setToolTip(QStringLiteral("马上重新枚举一次顶层窗口"));
     // 缩略图按需展开：默认收起，列表独占高度，不再被缩略图条挤掉
     m_thumbToggle = new QPushButton(QStringLiteral("缩略图"), header);
     m_thumbToggle->setCheckable(true);
@@ -872,8 +873,9 @@ void RegistryPage::buildUi()
 
     auto* upButton = new QPushButton(QStringLiteral("上一级"), header);
     upButton->setCursor(Qt::PointingHandCursor);
-    auto* reloadButton = new QPushButton(QStringLiteral("刷新"), header);
+    auto* reloadButton = new QPushButton(QStringLiteral("立即刷新"), header);
     reloadButton->setCursor(Qt::PointingHandCursor);
+    reloadButton->setToolTip(QStringLiteral("重新读取当前键下的子键与值"));
     auto* newKeyButton = new QPushButton(QStringLiteral("新建键"), header);
     newKeyButton->setCursor(Qt::PointingHandCursor);
     auto* delKeyButton = new QPushButton(QStringLiteral("删除键"), header);

@@ -1,8 +1,13 @@
 #include "Core/NetExtra.h"
 
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QStringList>
 
+#include <cstdio>
 #include <vector>
 
 #include <winsock2.h>
@@ -94,80 +99,77 @@ QVector<DnsCacheEntry> queryDnsCache(QString* error)
 {
     QVector<DnsCacheEntry> entries;
 
-    // DnsGetCacheDataTable 未在头文件导出，运行时取地址
-    HMODULE dnsapi = LoadLibraryW(L"dnsapi.dll");
-    if (!dnsapi) {
+    // DnsGetCacheDataTable 返回的是 DNS 客户端内部缓存节点（不是公开的 DNS_RECORDW），
+    // 名称之外字段的布局随版本变化，硬解会读出乱码。这里改走 DnsClient 模块的
+    // Get-DnsClientCache：输出稳定、字段明确，拿不到就如实报错，不猜。
+    QProcess process;
+    process.setProgram(QStringLiteral("powershell.exe"));
+    process.setArguments({ QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                          QStringLiteral("-Command"),
+                          QStringLiteral("Get-DnsClientCache | Where-Object { $_.Data } | "
+                                         "Select-Object Name,Type,Data,TimeToLive | ConvertTo-Json -Compress") });
+    process.start();
+    if (!process.waitForStarted(3000)) {
         if (error)
-            *error = QStringLiteral("无法加载 dnsapi.dll：%1").arg(win32ErrorText(GetLastError()));
+            *error = QStringLiteral("无法启动 powershell.exe，无法读取 DNS 客户端缓存。");
+        return entries;
+    }
+    if (!process.waitForFinished(30000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        if (error)
+            *error = QStringLiteral("读取 DNS 客户端缓存超时（Get-DnsClientCache 没有在 30 秒内返回）。");
         return entries;
     }
 
-    struct DnsRecordStub {
-        struct DnsRecordStub* next;
-        WORD wType;
-        WORD wDataLength;
-        DWORD dwFlags;
-        DWORD dwTtl;
-        DWORD dwReserved;
-        void* Data;
-    };
-    using DnsGetCacheDataTableFn = BOOL(WINAPI*)(void*);
-    auto getTable = reinterpret_cast<DnsGetCacheDataTableFn>(reinterpret_cast<void*>(
-        GetProcAddress(dnsapi, "DnsGetCacheDataTable")));
-    if (!getTable) {
-        if (error)
-            *error = QStringLiteral("dnsapi.dll 没有导出 DnsGetCacheDataTable。");
-        FreeLibrary(dnsapi);
+    const QByteArray output = process.readAllStandardOutput().trimmed();
+    if (output.isEmpty()) {
+        const QString stderrText = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+        if (error) {
+            *error = stderrText.isEmpty()
+                         ? QStringLiteral("Get-DnsClientCache 没有返回任何数据。")
+                         : QStringLiteral("Get-DnsClientCache 失败：%1").arg(stderrText.left(200));
+        }
         return entries;
     }
 
-    DnsRecordStub* record = nullptr;
-    if (!getTable(&record)) {
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(output, &parseError);
+    if (parseError.error != QJsonParseError::NoError) {
         if (error)
-            *error = QStringLiteral("DnsGetCacheDataTable 返回失败：%1").arg(win32ErrorText(GetLastError()));
-        FreeLibrary(dnsapi);
+            *error = QStringLiteral("解析 Get-DnsClientCache 输出失败：%1").arg(parseError.errorString());
         return entries;
     }
 
-    for (DnsRecordStub* current = record; current; current = current->next) {
+    QVector<QJsonObject> records;
+    if (document.isArray()) {
+        for (const QJsonValue& value : document.array()) {
+            if (value.isObject())
+                records.push_back(value.toObject());
+        }
+    } else if (document.isObject()) {
+        records.push_back(document.object());
+    }
+
+    for (const QJsonObject& object : records) {
         DnsCacheEntry entry;
-        entry.ttl = current->dwTtl;
-
-        // DNS_RECORDW 头部之后是 wszName
-        const wchar_t* name = reinterpret_cast<const wchar_t*>(reinterpret_cast<const BYTE*>(current) + 0x28);
-        entry.name = QString::fromWCharArray(name);
-
-        switch (current->wType) {
-        case 1: {
-            entry.typeText = QStringLiteral("A");
-            if (current->Data) {
-                QHostAddress host(*reinterpret_cast<const quint32*>(current->Data));
-                entry.data = host.toString();
-            }
-            break;
+        entry.name = object.value(QStringLiteral("Name")).toString();
+        const int type = object.value(QStringLiteral("Type")).toInt();
+        switch (type) {
+        case 1: entry.typeText = QStringLiteral("A"); break;
+        case 28: entry.typeText = QStringLiteral("AAAA"); break;
+        case 5: entry.typeText = QStringLiteral("CNAME"); break;
+        case 12: entry.typeText = QStringLiteral("PTR"); break;
+        case 2: entry.typeText = QStringLiteral("NS"); break;
+        case 15: entry.typeText = QStringLiteral("MX"); break;
+        case 16: entry.typeText = QStringLiteral("TXT"); break;
+        case 6: entry.typeText = QStringLiteral("SOA"); break;
+        case 33: entry.typeText = QStringLiteral("SRV"); break;
+        case 65: entry.typeText = QStringLiteral("HTTPS"); break;
+        default: entry.typeText = QStringLiteral("类型 %1").arg(type); break;
         }
-        case 28: {
-            entry.typeText = QStringLiteral("AAAA");
-            if (current->Data) {
-                QHostAddress host(reinterpret_cast<const quint8*>(current->Data));
-                entry.data = host.toString();
-            }
-            break;
-        }
-        case 5: {
-            entry.typeText = QStringLiteral("CNAME");
-            if (current->Data) {
-                const DnsRecordStub* target = reinterpret_cast<const DnsRecordStub*>(current->Data);
-                const wchar_t* targetName =
-                    reinterpret_cast<const wchar_t*>(reinterpret_cast<const BYTE*>(target) + 0x28);
-                entry.data = QString::fromWCharArray(targetName);
-            }
-            break;
-        }
-        default:
-            entry.typeText = QStringLiteral("类型 %1").arg(current->wType);
-            break;
-        }
+        entry.data = object.value(QStringLiteral("Data")).toString();
+        entry.ttl = static_cast<quint32>(qMax<qint64>(0, object.value(QStringLiteral("TimeToLive")).toVariant().toLongLong()));
 
         if (!entry.name.isEmpty())
             entries.push_back(entry);
@@ -175,7 +177,8 @@ QVector<DnsCacheEntry> queryDnsCache(QString* error)
             break;
     }
 
-    FreeLibrary(dnsapi);
+    if (entries.isEmpty() && error)
+        *error = QStringLiteral("DNS 客户端缓存当前为空。");
     return entries;
 }
 

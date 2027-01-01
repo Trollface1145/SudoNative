@@ -52,6 +52,9 @@ Every sub-page has its own scroll area so small screens never overflow.
   priority, file description, company, **digital signature** and more.
 - 1 / 2 / 5 s sampling, pause without losing history, search and sort, selected PID and scroll
   position preserved across refreshes.
+- **Refresh now** on every list page (home, resources, processes, network, windows, registry) samples
+  immediately instead of waiting for the next tick; the sampling interval box sizes itself to its text,
+  so "1 s" is never clipped.
 - Process details: CPU / disk (which volume) / memory / network / token / modules / PEB tabs.
 
 ### System debug
@@ -77,9 +80,21 @@ Tabs: `Hex` / `file viewer` / `file checksum` / `file signature` / `plain text e
 
 Connection table (protocol / local / remote / state / PID / process), **packet details**
 (5-tuple plus owning process and image path), ARP cache (`GetIpNetTable2`, IPv4 + IPv6),
-DNS cache (`DnsGetCacheDataTable`), live-host ICMP (`IcmpSendEcho`: RTT / TTL),
-and snapshot-based connection capture. Kernel side: `SnCapture.sys` (WFP capture) and
-`SnFlow.sys` (block by protocol + destination port).
+DNS client cache (`Get-DnsClientCache`, resolved to readable name / type / data / TTL; the query runs
+on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICMP (`IcmpSendEcho`: RTT / TTL).
+
+- **Packet capture**: raw socket + `SIO_RCVALL` on a chosen adapter (administrator required, IPv4
+  unicast only, loopback is not visible). Every packet is decoded to IPv4 / TCP / UDP / ICMP headers
+  plus application hints (HTTP request/response line, TLS record type — *not* decrypted, DNS question
+  name, plain-text detection). Selecting one shows the full field breakdown, and the raw bytes can be
+  exported as `.bin`.
+- **Rewrite and replay**: edit the transport payload in hex or UTF-8, IP and TCP/UDP checksums are
+  recomputed, then export or send it with `IP_HDRINCL`. Complete mode + administrator are required to
+  send; failures report the Win32 error instead of pretending success.
+- **Block a flow**: a dynamic Windows Filtering Platform session installs a `protocol + remote port`
+  block filter on `ALE_AUTH_CONNECT_V4` (outbound, machine-wide). **No signed driver is needed.** Rules
+  disappear when SudoNative exits or when "Remove all blocks" is pressed.
+- Kernel side (optional): `SnCapture.sys` (WFP capture) and `SnFlow.sys` (flow rules).
 
 ### Kernel / drivers (HookDriver)
 
