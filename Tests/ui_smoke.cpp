@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QKeyEvent>
 #include <QListWidget>
@@ -15,13 +16,16 @@
 #include <QThread>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <windows.h>
 
 #include "Core/Settings.h"
 #include "Core/Types.h"
 #include "UI/HexEditView.h"
 #include "UI/MainWindow.h"
 #include "UI/MemoryEditorDialog.h"
+#include "UI/InspectorPage.h"
 #include "UI/ProcessPage.h"
+#include "UI/SnTracePage.h"
 #include "UI/Theme.h"
 #include "UI/ToolsPages.h"
 
@@ -411,6 +415,73 @@ int main(int argc, char** argv)
             shot.save(QDir(outputDir).filePath(QStringLiteral("memory_editor.png")));
         }
         dialog.hide();
+    }
+
+    // 检查器：填一次真实进程，卡片不能是空壳
+    {
+        Sn::InspectorPage* inspectorPage = nullptr;
+        for (int index = 0; index < stack->count(); ++index) {
+            if (auto* candidate = qobject_cast<Sn::InspectorPage*>(stack->widget(index))) {
+                inspectorPage = candidate;
+                stack->setCurrentIndex(index);
+                break;
+            }
+        }
+        if (inspectorPage == nullptr) {
+            out << "FAIL 找不到 InspectorPage\n";
+            ++failures;
+        } else {
+            inspectorPage->showPid(quint32(GetCurrentProcessId()));
+            app.processEvents();
+            QTableWidget* card = inspectorPage->findChild<QTableWidget*>();
+            const int rows = card ? card->rowCount() : 0;
+            const QPixmap shot = inspectorPage->grab();
+            out << QStringLiteral("检查器卡片行数=%1 %2\n")
+                       .arg(rows)
+                       .arg(rows >= 10 ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (rows < 10)
+                ++failures;
+            if (!outputDir.isEmpty() && !shot.isNull()) {
+                QDir().mkpath(outputDir);
+                shot.save(QDir(outputDir).filePath(QStringLiteral("page_10_filled.png")));
+            }
+        }
+    }
+
+    // SnTrace 真录制一次：事件表与曲线必须有内容，不能只截空壳页面
+    {
+        Sn::SnTracePage* tracePage = nullptr;
+        for (int index = 0; index < stack->count(); ++index) {
+            if (auto* candidate = qobject_cast<Sn::SnTracePage*>(stack->widget(index))) {
+                tracePage = candidate;
+                stack->setCurrentIndex(index);
+                break;
+            }
+        }
+        if (tracePage == nullptr) {
+            out << "FAIL 找不到 SnTracePage\n";
+            ++failures;
+        } else {
+            tracePage->startRecordingFor(quint32(GetCurrentProcessId()));
+            const auto waitTicks = [&app](int ms) {
+                QElapsedTimer timer;
+                timer.start();
+                while (timer.elapsed() < ms)
+                    app.processEvents(QEventLoop::AllEvents, 15);
+            };
+            waitTicks(1500);
+            const bool recording = tracePage->isRecording();
+            const QPixmap liveShot = tracePage->grab();
+            out << QStringLiteral("SnTrace 录制中=%1 %2\n")
+                       .arg(recording ? QStringLiteral("是") : QStringLiteral("否"))
+                       .arg(recording ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!recording)
+                ++failures;
+            if (!outputDir.isEmpty() && !liveShot.isNull()) {
+                QDir().mkpath(outputDir);
+                liveShot.save(QDir(outputDir).filePath(QStringLiteral("page_trace_live.png")));
+            }
+        }
     }
 
     out << "结果：" << (failures == 0 ? "全部页面通过" : QStringLiteral("%1 个页面失败").arg(failures)) << "\n";

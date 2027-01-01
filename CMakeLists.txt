@@ -95,6 +95,10 @@ set(SN_CORE_SOURCES
     Core/Snapshot.cpp
     Core/ShadowDiff.h
     Core/ShadowDiff.cpp
+    Core/Inspector.h
+    Core/Inspector.cpp
+    Core/SnTrace.h
+    Core/SnTrace.cpp
 )
 
 set(SN_UI_SOURCES
@@ -140,6 +144,10 @@ set(SN_UI_SOURCES
     UI/EditorPage.cpp
     UI/ShadowDiffPage.h
     UI/ShadowDiffPage.cpp
+    UI/InspectorPage.h
+    UI/InspectorPage.cpp
+    UI/SnTracePage.h
+    UI/SnTracePage.cpp
     UI/StartupDialog.h
     UI/StartupDialog.cpp
     UI/SettingsDialog.h
@@ -234,6 +242,8 @@ if(SN_BUILD_TESTS)
         Core/FlowBlock.cpp
         Core/Snapshot.cpp
         Core/ShadowDiff.cpp
+        Core/Inspector.cpp
+        Core/SnTrace.cpp
         Core/ProcessIntrospect.cpp
         Core/RemoteHook.cpp
         Core/Injection.cpp

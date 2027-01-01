@@ -36,6 +36,8 @@
 #include "Core/ReadOnlyQueries.h"
 #include "Core/Settings.h"
 #include "Core/ShadowDiff.h"
+#include "Core/Inspector.h"
+#include "Core/SnTrace.h"
 #include "Core/Snapshot.h"
 #include "Core/SystemInfo.h"
 #include "Core/SystemMetrics.h"
@@ -788,6 +790,77 @@ int main(int argc, char** argv)
             check(Sn::diffProcessViews(emptyUser, view).isEmpty(),
                   QStringLiteral("内核枚举：内核视图不可用时视图差异为空"));
         }
+    }
+
+    // 23. 应用检查器：自身进程可读、路径真实、自身不可操作（危险操作只跳转不直执行）
+    {
+        Sn::InspectorReport self = Sn::inspectProcess(GetCurrentProcessId());
+        check(self.ok, QStringLiteral("检查器：自身进程可读"), self.error);
+        check(self.pid == GetCurrentProcessId(), QStringLiteral("检查器：PID 正确"));
+        check(!self.processName.isEmpty(), QStringLiteral("检查器：进程名非空"), self.processName);
+        check(!self.processPath.isEmpty(), QStringLiteral("检查器：路径非空"), self.processPath);
+        check(!self.integrity.isEmpty(), QStringLiteral("检查器：完整性有值"), self.integrity);
+        check(!self.protection.isEmpty(), QStringLiteral("检查器：保护分类有值"), self.protection);
+        check(!self.signature.isEmpty(), QStringLiteral("检查器：签名状态有值"), self.signature);
+        check(!self.operable, QStringLiteral("检查器：自身进程标记为不可操作"), self.operableReason);
+
+        const Sn::InspectorReport bogus = Sn::inspectProcess(0);
+        check(!bogus.ok, QStringLiteral("检查器：PID 0 必须失败"), bogus.error);
+        const Sn::InspectorReport badWindow = Sn::inspectWindow(0x1234);
+        check(!badWindow.ok, QStringLiteral("检查器：无效窗口句柄必须失败"), badWindow.error);
+
+        const HWND desktop = GetDesktopWindow();
+        const Sn::InspectorReport desktopReport = Sn::inspectWindow(quintptr(desktop));
+        check(desktopReport.ok, QStringLiteral("检查器：桌面窗口可解析"), desktopReport.error);
+        info(QStringLiteral("检查器：桌面窗口 -> %1 / %2").arg(desktopReport.processName, desktopReport.integrity));
+    }
+
+    // 24. SnTrace：录制、事件结构、保存/离线回放往返、拒绝 PID 0
+    {
+        Sn::SnTraceRecorder recorder;
+        check(!recorder.isRunning(), QStringLiteral("时间线：初始未录制"));
+
+        QString traceError;
+        Sn::SnTraceOptions invalid;
+        invalid.rootPid = 0;
+        check(!recorder.start(invalid, &traceError), QStringLiteral("时间线：PID 0 必须拒绝"), traceError);
+
+        Sn::SnTraceOptions options;
+        options.rootPid = GetCurrentProcessId();
+        options.includeTree = true;
+        options.intervalMs = 100;
+        check(recorder.start(options, &traceError), QStringLiteral("时间线：开始录制自身"), traceError);
+        Sleep(700);
+        recorder.stop();
+        const QVector<Sn::SnTraceEvent> events = recorder.events();
+        const QVector<Sn::SnTraceSample> traceSamples = recorder.samples();
+
+        check(!recorder.isRunning(), QStringLiteral("时间线：停止后不再是录制态"));
+        check(!events.isEmpty(), QStringLiteral("时间线：采到了事件"), QString::number(events.size()));
+        if (!events.isEmpty()) {
+            check(events.first().kind == Sn::SnTraceKind::SessionStart,
+                  QStringLiteral("时间线：首条是 SessionStart"));
+            bool hasStop = false;
+            for (const Sn::SnTraceEvent& event : events)
+                hasStop = hasStop || event.kind == Sn::SnTraceKind::SessionStop;
+            check(hasStop, QStringLiteral("时间线：停止后记了 SessionStop"));
+            check(!events.first().source.isEmpty(), QStringLiteral("时间线：事件来源有标注"),
+                  events.first().source);
+        }
+        check(!traceSamples.isEmpty(), QStringLiteral("时间线：采到了采样点"), QString::number(traceSamples.size()));
+
+        const QString path = QDir::tempPath() + QStringLiteral("/sn_smoke_trace.sntrace");
+        QFile::remove(path);
+        check(recorder.save(path, &traceError), QStringLiteral("时间线：保存成功"), traceError);
+        check(QFile::exists(path), QStringLiteral("时间线：文件已落盘"));
+
+        Sn::SnTraceDocument document = Sn::loadSnTrace(path, &traceError);
+        check(document.ok, QStringLiteral("时间线：离线回放可打开"), traceError);
+        check(document.version == Sn::kSnTraceVersion, QStringLiteral("时间线：版本号一致"),
+              QString::number(document.version));
+        check(document.events.size() == events.size(), QStringLiteral("时间线：事件数往返一致"),
+              QStringLiteral("%1 / %2").arg(document.events.size()).arg(events.size()));
+        QFile::remove(path);
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

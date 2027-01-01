@@ -2,8 +2,8 @@
 
 > 中文 · English (default): [README.md](README.md)
 
-SudoNative 的可选内核组件源码。只做一件事：按 PID 结束进程（白名单），并回答一次能力查询。
-默认不构建、不部署、不加载；主程序未找到驱动文件时会正常降级（Ring 0 菜单项灰显）。
+SudoNative 的可选内核组件源码。做三件事：按 PID 结束进程（白名单）、只读枚举内核进程表、
+回答一次能力查询。默认不构建、不部署、不加载；主程序未找到驱动文件时会正常降级（Ring 0 菜单项灰显）。
 
 ## 文件
 
@@ -14,7 +14,8 @@ SudoNative 的可选内核组件源码。只做一件事：按 PID 结束进程�
 
 ## 红线
 
-- 只有 `IOCTL_SN_TERMINATE_PROCESS`（0x800）与 `IOCTL_SN_QUERY_INFO`（0x801）两个控制码。
+- 三个控制码：`IOCTL_SN_TERMINATE_PROCESS`（0x800）、`IOCTL_SN_QUERY_INFO`（0x801）、
+  `IOCTL_SN_ENUM_PROCESS`（0x802，只读、分页）。
 - 拒绝 PID 0、PID 4、受保护进程（`PsIsProtectedProcess`）、阻断表中的系统关键镜像名。
 - 不做任意内核内存读写、不隐藏进程、不绕过 PatchGuard / DSE、不对抗安全软件。
 
@@ -51,4 +52,13 @@ Secure Boot 与 HVCI 开启时，未签名驱动会被拒绝加载。主程序�
 | 设备 | `\Device\SudoNativeCore`（`\\.\SudoNativeCore`） |
 | `IOCTL_SN_TERMINATE_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA)` |
 | `IOCTL_SN_QUERY_INFO` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_READ_DATA)` |
-| ABI | `SN_KERNEL_ABI_VERSION = 1`，能力位 `SN_CAP_TERMINATE = 0x1` |
+| `IOCTL_SN_ENUM_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_READ_DATA)` |
+| ABI | `SN_KERNEL_ABI_VERSION = 3` |
+| 能力位 | `SN_CAP_TERMINATE = 0x1`、`SN_CAP_MSR = 0x2`、`SN_CAP_FILE_DELETE = 0x4`、`SN_CAP_ENUM_PROCESS = 0x8` |
+
+`IOCTL_SN_ENUM_PROCESS` 走 `NtQuerySystemInformation(SystemProcessInformation)`（用
+`MmGetSystemRoutineAddress` 动态解析，WDK 头文件不声明它），按 `StartIndex` / `MaxEntries` 分页把
+`SN_PROCESS_ENTRY` 数组填给调用方：`Status` / `Total` / `Returned` 加每进程一条（PID、父 PID、
+线程数、句柄数、会话、保护标记、创建时间、映像名）。拷贝前先做布局合理性校验，链表不合法就返回
+`STATUS_INTERNAL_ERROR`，不把垃圾交给用户态。驱动未加载时主程序显示「内核组件不可用」，
+绝不伪造内核进程视图。

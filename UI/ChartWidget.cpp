@@ -115,8 +115,11 @@ void TrendChart::paintEvent(QPaintEvent* event)
     painter.setFont(valueFont);
     painter.setPen(lastValid == lastValid ? m_color : Theme::textSecondary());
     const QString valueText = lastValid == lastValid
-                                  ? (m_unit == Unit::Percent ? QStringLiteral("%1%").arg(lastValid, 0, 'f', 1)
-                                                             : QStringLiteral("%1 MB").arg(lastValid, 0, 'f', 1))
+                                  ? (m_unit == Unit::Percent
+                                         ? QStringLiteral("%1%").arg(lastValid, 0, 'f', 1)
+                                         : (m_unit == Unit::Count
+                                                ? QStringLiteral("%1").arg(qRound64(lastValid))
+                                                : QStringLiteral("%1 MB").arg(lastValid, 0, 'f', 1)))
                                   : QStringLiteral("—");
     painter.drawText(QRectF(width() - 140.0, 4.0, 128.0, 24.0), Qt::AlignRight | Qt::AlignVCenter, valueText);
 
@@ -131,13 +134,16 @@ void TrendChart::paintEvent(QPaintEvent* event)
 
     // 坐标范围
     double maxValue = 100.0;
-    if (m_unit == Unit::Megabytes) {
+    if (m_unit != Unit::Percent) {
         double observed = 0.0;
         for (double v : m_values) {
             if (!qIsNaN(v))
                 observed = qMax(observed, v);
         }
         maxValue = qMax(1.0, observed * 1.15);
+        // 计数单位：范围太小时整数刻度会重复（0/1/1），抬到能显示 4 个刻度
+        if (m_unit == Unit::Count)
+            maxValue = qMax(4.0, static_cast<double>(qCeil(observed * 1.15)));
     }
 
     // 网格与纵轴刻度
@@ -157,7 +163,9 @@ void TrendChart::paintEvent(QPaintEvent* event)
         const double value = maxValue * ratio;
         const QString label = m_unit == Unit::Percent
                                   ? QStringLiteral("%1%").arg(value, 0, 'f', 0)
-                                  : QStringLiteral("%1").arg(value, 0, 'f', value < 10 ? 1 : 0);
+                                  : (m_unit == Unit::Count
+                                         ? QStringLiteral("%1").arg(qRound64(value))
+                                         : QStringLiteral("%1").arg(value, 0, 'f', value < 10 ? 1 : 0));
         painter.drawText(QRectF(2.0, y - 8.0, 40.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, label);
     }
 

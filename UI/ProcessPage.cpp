@@ -486,6 +486,19 @@ void ProcessPage::selectPid(quint32 pid)
     emit userMessage(QStringLiteral("进程表中没有 PID %1（可能已退出，或被搜索条件过滤）").arg(pid));
 }
 
+void ProcessPage::showProcessDetail(quint32 pid)
+{
+    if (pid == 0)
+        return;
+    selectPid(pid);
+    const ProcessSample* sample = selectedSample();
+    if (!sample || sample->pid != pid) {
+        emit userMessage(QStringLiteral("无法打开 PID %1 的详情（进程已退出或被过滤）").arg(pid));
+        return;
+    }
+    showDetails();
+}
+
 void ProcessPage::showDetails()
 {
     const ProcessSample* sample = selectedSample();
@@ -1031,6 +1044,8 @@ void ProcessPage::showContextMenu(const QPoint& position)
 
     // 只读入口在前：查看详情、内存查看、复制、打开目录都不是危险操作
     QAction* details = menu.addAction(QStringLiteral("查看进程详细信息"));
+    QAction* inspector = menu.addAction(QStringLiteral("用应用检查器查看"));
+    QAction* trace = menu.addAction(QStringLiteral("加入时间线（SnTrace）"));
     QAction* memory = menu.addAction(QStringLiteral("内存查看 / 编辑…"));
     menu.addSeparator();
     QAction* copyPid = menu.addAction(QStringLiteral("复制 PID"));
@@ -1069,6 +1084,10 @@ void ProcessPage::showContextMenu(const QPoint& position)
 
     if (chosen == details) {
         showDetails();
+    } else if (chosen == inspector) {
+        emit inspectorRequested(sample->pid);
+    } else if (chosen == trace) {
+        emit traceRequested(sample->pid);
     } else if (chosen == copyPid) {
         QGuiApplication::clipboard()->setText(QString::number(sample->pid));
     } else if (chosen == copyPath) {

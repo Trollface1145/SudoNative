@@ -16,6 +16,7 @@ public:
     enum class Unit {
         Percent,     // 0 ~ 100%
         Megabytes,   // 动态上限
+        Count,       // 计数（句柄数、线程数）：动态上限，按整数显示
     };
 
     explicit TrendChart(QWidget* parent = nullptr);

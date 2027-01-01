@@ -36,7 +36,9 @@
 #include "UI/NavBar.h"
 #include "UI/ProcessPage.h"
 #include "UI/ReadOnlyPages.h"
+#include "UI/InspectorPage.h"
 #include "UI/ShadowDiffPage.h"
+#include "UI/SnTracePage.h"
 #include "UI/ResolutionDialog.h"
 #include "UI/ResourcePage.h"
 #include "UI/SettingsDialog.h"
@@ -58,6 +60,8 @@ const QStringList kPageTitles = {
     QStringLiteral("小工具"),
     QStringLiteral("稳定性"),
     QStringLiteral("影子对比"),
+    QStringLiteral("应用检查器"),
+    QStringLiteral("时间线 / 回放"),
 };
 
 } // namespace
@@ -145,6 +149,8 @@ void MainWindow::buildUi()
     m_hookDriverPage = new HookDriverPage(m_stack);
     m_experimentalPage = new StabilityPage(m_stack);
     m_shadowDiffPage = new ShadowDiffPage(m_stack);
+    m_inspectorPage = new InspectorPage(m_stack);
+    m_snTracePage = new SnTracePage(m_stack);
 
     // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
     auto* toolsHost = new QWidget(m_stack);
@@ -170,6 +176,8 @@ void MainWindow::buildUi()
     m_stack->addWidget(toolsHost);
     m_stack->addWidget(m_experimentalPage);
     m_stack->addWidget(m_shadowDiffPage);
+    m_stack->addWidget(m_inspectorPage);
+    m_stack->addWidget(m_snTracePage);
 
     root->addWidget(m_stack, 1);
     setCentralWidget(central);
@@ -222,6 +230,40 @@ void MainWindow::buildUi()
     });
     connect(m_shadowDiffPage, &ShadowDiffPage::userMessage, this, [this](const QString& message) {
         statusBar()->showMessage(message, 6000);
+    });
+
+    // 应用检查器：只读卡片，三个跳转都只切页/选中，不执行任何危险操作
+    connect(m_inspectorPage, &InspectorPage::jumpToProcess, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(2);
+        m_navBar->setCurrentIndex(2);
+        m_processPage->selectPid(pid);
+    });
+    connect(m_inspectorPage, &InspectorPage::openProcessDetail, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(2);
+        m_navBar->setCurrentIndex(2);
+        m_processPage->showProcessDetail(pid);
+    });
+    connect(m_inspectorPage, &InspectorPage::traceTarget, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(11);
+        m_navBar->setCurrentIndex(11);
+        m_snTracePage->setTargetPid(pid);
+    });
+    connect(m_inspectorPage, &InspectorPage::pickRequested, this, &MainWindow::startInspectorCrosshair);
+    connect(m_inspectorPage, &InspectorPage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+    connect(m_snTracePage, &SnTracePage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+    connect(m_processPage, &ProcessPage::inspectorRequested, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(10);
+        m_navBar->setCurrentIndex(10);
+        m_inspectorPage->showPid(pid);
+    });
+    connect(m_processPage, &ProcessPage::traceRequested, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(11);
+        m_navBar->setCurrentIndex(11);
+        m_snTracePage->setTargetPid(pid);
     });
 
     m_navBar->setCurrentIndex(0);
@@ -626,16 +668,30 @@ void MainWindow::autoLoadKernelComponent()
 
 void MainWindow::startCrosshair()
 {
+    startPicker(PickerMode::Process);
+}
+
+void MainWindow::startInspectorCrosshair()
+{
+    startPicker(PickerMode::Inspector);
+}
+
+void MainWindow::startPicker(PickerMode mode)
+{
     if (!m_picker) {
         m_picker = new CrosshairPicker(this);
         connect(m_picker, &CrosshairPicker::picked, this, [this](quint32 pid, const WindowTarget& target) {
             Q_UNUSED(pid);
-            m_processPage->applyCrosshairTarget(target);
+            if (m_pickerMode == PickerMode::Inspector)
+                m_inspectorPage->showPid(target.pid);
+            else
+                m_processPage->applyCrosshairTarget(target);
         });
         connect(m_picker, &CrosshairPicker::cancelled, this, [this]() {
             statusBar()->showMessage(QStringLiteral("已取消应用瞄准镜。"), 4000);
         });
     }
+    m_pickerMode = mode;
     m_picker->start();
 }
 

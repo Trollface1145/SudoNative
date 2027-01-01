@@ -150,6 +150,34 @@ on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICM
   only one side are listed as "view differences" (`only in kernel` / `only in user mode`), which the page
   labels as a lead, not as malware.
 
+### App Inspector (read-only card)
+
+- **Pick, then read**: the transparent crosshair resolves the window under the cursor (DPI and
+  multi-monitor aware, UWP `ApplicationFrameHost` proxied to the real process) and fills a card with
+  window title / class name, PID / PPID / parent name, image name / path / command line, signature
+  state, integrity level and protection class, architecture, thread and handle counts, working set,
+  module summary (first modules only), TCP connections of that PID and its direct children.
+- **Nothing dangerous happens here**: the card only offers "select in process table", "open process
+  detail" and "add to SnTrace". High-integrity, protected (PPL) and security-product processes are
+  shown read-only with the reason in `operableReason`.
+- Fields that cannot be read (for example `csrss.exe`) say `拒绝访问` instead of showing zeros, and the
+  last 30 inspected targets stay in the history list (double-click to re-inspect).
+
+### SnTrace timeline / replay
+
+- **Sampling timeline, not ETW**: every `intervalMs` (100–5000 ms) the recorder takes one read-only
+  snapshot of the target PID (optionally its child tree) and turns appear / disappear / change into
+  events: `SessionStart/Stop`, `ProcessStart/Exit`, `ThreadChange`, `ModuleLoad/Unload`,
+  `ConnectionAdd/Remove`. The source column says `采样` (sampling) — events are inferred, never claimed
+  to be kernel ETW records; exception and debug events need a separate debugger and are not faked.
+- **Bounded and non-blocking**: sampling runs on a `std::thread`, events live in a ring buffer
+  (default 4000, capped 20000), the UI polls every 500 ms and renders at most the last 800 visible
+  rows, so a busy process cannot freeze the window.
+- **Save / replay**: `.sntrace` files are JSONL with a versioned `meta` first line (`kSnTraceVersion`),
+  followed by `event` and `sample` rows. Replay never touches the target: zoom (1–30×) and position
+  sliders pick a window, the event table and the CPU / working-set / handle charts follow that window,
+  and the kind filter applies to both live and replayed data.
+
 ## Privilege and safety
 
 1. The manifest is `asInvoker`; no forced UAC at startup. Basic information is visible without elevation.

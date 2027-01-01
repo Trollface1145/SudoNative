@@ -232,3 +232,32 @@ Known limits at this version:
 - The GPU page reports **this process's** video memory usage, not whole-machine usage.
 - Windows that refuse `PrintWindow` and are not drawable on screen show a "cannot capture" placeholder
   instead of a black rectangle.
+
+## 10. Differentiation features: stage A-C (2027-01-01)
+
+Scope: snapshot / data model (A), Shadow Diff (B), Inspector + SnTrace (C). Everything stays read-only
+unless an existing dangerous action is explicitly confirmed; nothing here hides processes, bypasses
+PatchGuard or DSE, or escalates to SYSTEM.
+
+| ID | Check | Result | Notes |
+| --- | --- | --- | --- |
+| DA-1 | "Terminate succeeded but the window is still there" | Passed | `terminateProcessChecked` matches PID + create time + image name, then waits 5 s for real exit; PID reuse is reported as "PID 已易主" and the wrong process is not touched |
+| DA-2 | Terminating the tree no longer kills SudoNative itself | Passed | Self PID is blocked in both the UI loop and the core, even when the sample lookup returns null |
+| DA-3 | Snapshot save / load | Passed | Versioned JSONL (`kSnapshotVersion = 1`, `meta` first line), redaction masks paths / user / titles |
+| DA-4 | Current vs baseline diff | Passed | Added / removed / changed rows with evidence path; access-denied entries keep `handleCountKnown = false` |
+| DA-5 | Snapshot compared with itself yields zero differences | Passed | Multi-instance images (`svchost.exe`) compare attribute distribution instead of collapsing in a hash |
+| DA-6 | Kernel view honesty without the driver | Passed | Kernel process pane hidden, reason printed, diff returns an empty list; user-mode data never echoed as kernel data |
+| DA-7 | `IOCTL_SN_ENUM_PROCESS` (0x802) | Compiled | ABI 3, capability bit 8, paged `SN_PROCESS_ENTRY` list with layout sanity check; **runtime not verified** because test signing is off on this machine |
+| DA-8 | Inspector on self / desktop window | Passed | PID, path, integrity, protection, signature filled; self is marked not operable; invalid window handle and PID 0 fail honestly |
+| DA-9 | Inspector read-only guarantee | Passed | Card only offers jump actions; protected / high-integrity / security-product targets carry `operableReason` |
+| DA-10 | SnTrace record / save / replay | Passed | Session start/stop recorded, events carry a source column ("采样"), save + `loadSnTrace` round-trip keeps version and event count |
+| DA-11 | SnTrace UI stays responsive | Passed | Sampling thread + 4000-event ring, UI polls at 500 ms and renders at most 800 visible rows; live capture screenshot `page_trace_live.png` |
+| DA-12 | Top navigation with 12 pages | Passed | Last item ends well inside the 1386 px window; `window_nav.png` verified |
+| DA-13 | Both smoke tests | Passed | `SnSmoke` all green (24 sections), `SnUiSmoke` "all pages passed" including pages 10/11 |
+
+Known limits at this stage:
+
+- SnTrace is sampling based, not ETW: exception / debug events are not collected and the source column
+  says so.
+- The kernel process enumeration only proves compilation and honest user-mode degradation; loading the
+  unsigned driver needs test-signing mode, which is a user-machine action.

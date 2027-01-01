@@ -29,6 +29,8 @@ class MemoryEditorDialog;
 class ProcessSampler;
 class CrosshairPicker;
 class ShadowDiffPage;
+class InspectorPage;
+class SnTracePage;
 
 class MainWindow : public QMainWindow
 {
@@ -44,6 +46,8 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    enum class PickerMode { Process, Inspector };
+
     void buildUi();
     void buildNavActions();
     void buildMenu();
@@ -63,6 +67,8 @@ private:
     void autoLoadKernelComponent();
     void openSettings();
     void startCrosshair();
+    void startInspectorCrosshair();
+    void startPicker(PickerMode mode);
     void refreshPolicy();
     void updateStatusBar();
     void onSettingsChanged();
@@ -92,8 +98,11 @@ private:
     HookDriverPage* m_hookDriverPage = nullptr;
     EditorPage* m_editorPage = nullptr;
     ShadowDiffPage* m_shadowDiffPage = nullptr;
+    InspectorPage* m_inspectorPage = nullptr;
+    SnTracePage* m_snTracePage = nullptr;
 
     CrosshairPicker* m_picker = nullptr;
+    PickerMode m_pickerMode = PickerMode::Process;
 
     QTimer* m_homeTimer = nullptr;
     PrivilegeStatus m_privilege;

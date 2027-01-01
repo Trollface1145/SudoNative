@@ -2,9 +2,9 @@
 
 > English (default) · 中文: [README.zh.md](README.zh.md)
 
-Optional kernel component source of SudoNative. It does exactly one thing: terminate a process by PID
-(whitelisted), and answer one capability query. It is **not built, not deployed and not loaded** by
-default; when the driver file is absent the application degrades gracefully (Ring 0 entries are greyed
+Optional kernel component source of SudoNative. It does three read-mostly things: terminate a process
+by PID (whitelisted), enumerate the kernel process table read-only, and answer one capability query. It
+is **not built, not deployed and not loaded** by default; when the driver file is absent the application degrades gracefully (Ring 0 entries are greyed
 out with the missing reason).
 
 ## Files
@@ -16,7 +16,8 @@ out with the missing reason).
 
 ## Hard limits
 
-- Only two control codes: `IOCTL_SN_TERMINATE_PROCESS` (0x800) and `IOCTL_SN_QUERY_INFO` (0x801).
+- Three control codes: `IOCTL_SN_TERMINATE_PROCESS` (0x800), `IOCTL_SN_QUERY_INFO` (0x801) and
+  `IOCTL_SN_ENUM_PROCESS` (0x802, read-only, paged).
 - Rejects PID 0, PID 4, protected processes (`PsIsProtectedProcess`) and blocklisted critical image names.
 - No arbitrary kernel memory read/write, no process hiding, no PatchGuard / DSE bypass, no fighting
   anti-malware software.
@@ -56,4 +57,14 @@ The structures live in `Public.h` and must stay identical to the constants in `C
 | Device | `\Device\SudoNativeCore` (`\\.\SudoNativeCore`) |
 | `IOCTL_SN_TERMINATE_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA)` |
 | `IOCTL_SN_QUERY_INFO` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_READ_DATA)` |
-| ABI | `SN_KERNEL_ABI_VERSION = 1`, capability bit `SN_CAP_TERMINATE = 0x1` |
+| `IOCTL_SN_ENUM_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_READ_DATA)` |
+| ABI | `SN_KERNEL_ABI_VERSION = 3` |
+| Capabilities | `SN_CAP_TERMINATE = 0x1`, `SN_CAP_MSR = 0x2`, `SN_CAP_FILE_DELETE = 0x4`, `SN_CAP_ENUM_PROCESS = 0x8` |
+
+`IOCTL_SN_ENUM_PROCESS` walks `NtQuerySystemInformation(SystemProcessInformation)` (resolved with
+`MmGetSystemRoutineAddress`, the WDK headers do not declare it) into a caller-sized `SN_PROCESS_ENTRY`
+array with `StartIndex` / `MaxEntries` paging: `Status` / `Total` / `Returned` plus one entry per process
+(PID, parent PID, thread count, handle count, session id, protection flags, create time, image name).
+The layout is sanity-checked before anything is copied; a malformed list returns
+`STATUS_INTERNAL_ERROR` instead of handing garbage to user mode. When the driver is not loaded the
+application shows "内核组件不可用" and never fakes a kernel process view.

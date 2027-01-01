@@ -42,6 +42,8 @@ public:
     // 应用瞄准镜确认后：只在进程表中选中 PID，不执行任何危险动作
     void applyCrosshairTarget(const WindowTarget& target);
     void selectPid(quint32 pid);
+    // 供其它页面跳转：选中并打开该 PID 的进程详情
+    void showProcessDetail(quint32 pid);
 
     // 仅供离屏冒烟：注入一次样本，验证分组树与曲线的绘制路径
     void previewSnapshot(const QVector<ProcessSample>& processes);
@@ -50,6 +52,8 @@ signals:
     void snapshotConsumed(const SystemSample& system, int processCount);
     void userMessage(const QString& message);
     void crosshairRequested();
+    void inspectorRequested(quint32 pid);
+    void traceRequested(quint32 pid);
 
 private:
     void buildUi();
