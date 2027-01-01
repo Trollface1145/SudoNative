@@ -1,0 +1,26 @@
+# 构建产物（不进 Git）
+build/
+out/
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.ilk
+*.idb
+*.tlog
+*.user
+*.users
+CMakeUserPresets.json
+
+# 本地 Qt 运行库部署目录
+deploy/
+
+# 审计日志、崩溃转储
+audit/
+*.dmp
+
+# 本地任务书与安装日志（不公开）
+任务.txt
+aqtinstall.log

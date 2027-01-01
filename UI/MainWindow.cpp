@@ -1,0 +1,727 @@
+#include "UI/MainWindow.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QStringList>
+#include <QMenu>
+#include <QProcess>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScreen>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QStyle>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include <windows.h>
+
+#include "Core/AuditLog.h"
+#include "Core/KernelLink.h"
+#include "Core/ProcessSampler.h"
+#include "Core/Settings.h"
+#include "UI/CrosshairPicker.h"
+#include "UI/DangerDialogs.h"
+#include "UI/Dialogs.h"
+#include "UI/EditorPage.h"
+#include "UI/GlassHelper.h"
+#include "UI/HexEditorPage.h"
+#include "UI/HomePage.h"
+#include "UI/NavBar.h"
+#include "UI/ProcessPage.h"
+#include "UI/ReadOnlyPages.h"
+#include "UI/ResolutionDialog.h"
+#include "UI/ResourcePage.h"
+#include "UI/SettingsDialog.h"
+#include "UI/Theme.h"
+#include "UI/ToolsPages.h"
+
+namespace Sn {
+
+namespace {
+
+const QStringList kPageTitles = {
+    QStringLiteral("主页"),
+    QStringLiteral("资源"),
+    QStringLiteral("进程"),
+    QStringLiteral("系统调试"),
+    QStringLiteral("编辑器"),
+    QStringLiteral("网络"),
+    QStringLiteral("内存Hook与驱动"),
+    QStringLiteral("小工具"),
+    QStringLiteral("稳定性"),
+};
+
+} // namespace
+
+MainWindow::MainWindow(bool startFullMode, QWidget* parent)
+    : QMainWindow(parent)
+{
+    setWindowTitle(QStringLiteral("SudoNative 0.3.1-Assessment"));
+
+    const QRect available = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
+    resize(qMin(1380, available.width() - 40), qMin(900, available.height() - 60));
+
+    m_sampler = new ProcessSampler(this);
+
+    m_privilege = queryPrivilegeStatus();
+    // 启动向导已经问过本次运行的模式：完全模式只在本次运行有效，不跨会话保持
+    const bool wantFull = startFullMode && m_privilege.isElevated;
+    m_readOnly = !wantFull;
+    AppSettings::setFullMode(wantFull);
+    AppSettings::setReadOnlyMode(m_readOnly);
+
+    buildUi();
+    buildMenu();
+
+    const QByteArray geometry = AppSettings::windowGeometry();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
+    applyWindowPreset();
+    // 恢复的几何或预设可能大于当前屏幕（1280×768 等小屏），统一压回可用区域。
+    // 注意：窗口边框不属于客户区，必须扣掉边框宽度，否则实测会比屏幕宽出十几像素。
+    clampToScreen();
+
+    applyAppearance();
+
+    m_sampler->startSampling(AppSettings::refreshIntervalMs());
+
+    m_homeTimer = new QTimer(this);
+    m_homeTimer->setInterval(2000);
+    connect(m_homeTimer, &QTimer::timeout, this, [this]() { m_homePage->refreshSystemInfo(); });
+    m_homeTimer->start();
+
+    refreshPrivilege();
+    m_processPage->setReadOnly(m_readOnly);
+    m_processPage->applyInterval(AppSettings::refreshIntervalMs());
+    m_resourcePage->setRefreshInterval(AppSettings::refreshIntervalMs());
+    refreshPolicy();
+
+    if (wantFull)
+        autoLoadKernelComponent();
+
+    updateMenuState();
+    updateStatusBar();
+}
+
+MainWindow::~MainWindow()
+{
+    if (m_sampler)
+        m_sampler->stopSampling();
+}
+
+void MainWindow::buildUi()
+{
+    auto* central = new QWidget(this);
+    central->setObjectName(QStringLiteral("PageRoot"));
+    auto* root = new QVBoxLayout(central);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    m_navBar = new NavBar(central);
+    for (int i = 0; i < kPageTitles.size(); ++i)
+        m_navBar->addNavigationItem(i, kPageTitles.at(i));
+    root->addWidget(m_navBar);
+
+    buildNavActions();
+
+    m_stack = new QStackedWidget(central);
+    m_stack->setObjectName(QStringLiteral("PageStack"));
+
+    m_homePage = new HomePage(m_stack);
+    m_resourcePage = new ResourcePage(m_stack);
+    m_processPage = new ProcessPage(m_sampler, m_stack);
+    m_systemDebugPage = new SystemDebugPage(m_stack);
+    m_editorPage = new EditorPage(m_stack);
+    m_networkPage = new NetworkPage(m_stack);
+    m_hookDriverPage = new HookDriverPage(m_stack);
+    m_experimentalPage = new StabilityPage(m_stack);
+
+    // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
+    auto* toolsHost = new QWidget(m_stack);
+    auto* toolsLayout = new QVBoxLayout(toolsHost);
+    toolsLayout->setContentsMargins(12, 10, 12, 10);
+    toolsHost->setObjectName(QStringLiteral("PageRoot"));
+    auto* toolsTabs = new QTabWidget(toolsHost);
+    toolsTabs->setObjectName(QStringLiteral("ResourceTabs"));
+    toolsTabs->setDocumentMode(true);
+    toolsTabs->addTab(new WindowManagerPage(toolsTabs), QStringLiteral("窗口管理"));
+    toolsTabs->addTab(new ShellMenuPage(toolsTabs), QStringLiteral("右键菜单管理"));
+    toolsTabs->addTab(new RegistryPage(toolsTabs), QStringLiteral("注册表管理"));
+    toolsTabs->addTab(new FilePrivilegePage(toolsTabs), QStringLiteral("文件提权"));
+    toolsLayout->addWidget(toolsTabs);
+
+    m_stack->addWidget(m_homePage);
+    m_stack->addWidget(m_resourcePage);
+    m_stack->addWidget(m_processPage);
+    m_stack->addWidget(m_systemDebugPage);
+    m_stack->addWidget(m_editorPage);
+    m_stack->addWidget(m_networkPage);
+    m_stack->addWidget(m_hookDriverPage);
+    m_stack->addWidget(toolsHost);
+    m_stack->addWidget(m_experimentalPage);
+
+    root->addWidget(m_stack, 1);
+    setCentralWidget(central);
+
+    // 状态栏
+    auto* bar = statusBar();
+    bar->setSizeGripEnabled(true);
+    m_statusPermission = new QLabel(bar);
+    m_statusPermission->setObjectName(QStringLiteral("HintText"));
+    m_statusSampling = new QLabel(bar);
+    m_statusSampling->setObjectName(QStringLiteral("HintText"));
+    bar->addPermanentWidget(m_statusPermission);
+    bar->addPermanentWidget(m_statusSampling);
+    m_statusSampling->setText(QString());
+
+    // 导航切换
+    connect(m_navBar, &NavBar::navigationChanged, this, [this](int index) {
+        m_stack->setCurrentIndex(index);
+        if (index == 6)
+            m_hookDriverPage->refreshKernelStatus();
+    });
+
+    connect(m_homePage, &HomePage::elevateRequested, this, &MainWindow::handleElevateRequest);
+
+    connect(m_processPage, &ProcessPage::snapshotConsumed, this,
+            [this](const SystemSample& system, int processCount) {
+                m_lastSystem = system;
+                m_processCount = processCount;
+                m_homePage->refreshQuickStatus(system, processCount, m_sampler->interval(),
+                                               m_processPage->isPaused());
+                m_statusSampling->setText(QStringLiteral("进程 %1 · 整机 CPU %2%")
+                                              .arg(processCount)
+                                              .arg(system.cpuKnown ? QString::number(system.cpuPercent, 'f', 1)
+                                                                   : QStringLiteral("—")));
+            });
+
+    connect(m_processPage, &ProcessPage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+
+    connect(m_processPage, &ProcessPage::crosshairRequested, this, &MainWindow::startCrosshair);
+
+    m_navBar->setCurrentIndex(0);
+}
+
+void MainWindow::buildNavActions()
+{
+    auto* right = m_navBar->rightArea();
+    auto* rightLayout = qobject_cast<QHBoxLayout*>(right->layout());
+
+    m_permissionChip = new QLabel(QStringLiteral("普通权限"), right);
+    m_permissionChip->setObjectName(QStringLiteral("ChipWarn"));
+    rightLayout->addWidget(m_permissionChip);
+
+    m_modeChip = new QLabel(QStringLiteral("安全模式"), right);
+    m_modeChip->setObjectName(QStringLiteral("ChipMuted"));
+    rightLayout->addWidget(m_modeChip);
+
+    // 顶部只留状态与一个菜单入口：设置、主题、透明度、切换模式都进二级菜单，避免与内容抢位置
+    m_menuButton = new QPushButton(QStringLiteral("菜单"), right);
+    m_menuButton->setCursor(Qt::PointingHandCursor);
+    m_menuButton->setToolTip(QStringLiteral("设置 / 主题 / 模式 / 审计日志"));
+    rightLayout->addWidget(m_menuButton);
+}
+
+void MainWindow::buildMenu()
+{
+    m_menu = new QMenu(this);
+
+    m_modeAction = m_menu->addAction(QStringLiteral("进入完全模式"));
+    connect(m_modeAction, &QAction::triggered, this, &MainWindow::handleToggleMode);
+
+    m_debugAction = m_menu->addAction(QStringLiteral("启用 SeDebugPrivilege"));
+    connect(m_debugAction, &QAction::triggered, this, &MainWindow::handleEnableDebug);
+
+    m_elevateAction = m_menu->addAction(QStringLiteral("以管理员重启"));
+    connect(m_elevateAction, &QAction::triggered, this, &MainWindow::handleElevateRequest);
+
+    m_menu->addSeparator();
+
+    QAction* settingsAction = m_menu->addAction(QStringLiteral("设置…"));
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::openSettings);
+
+    m_darkAction = m_menu->addAction(QStringLiteral("暗色主题"));
+    m_darkAction->setCheckable(true);
+    connect(m_darkAction, &QAction::triggered, this, [this](bool checked) {
+        AppSettings::setDarkMode(checked);
+        applyAppearance();
+        updateMenuState();
+        updateStatusBar();
+    });
+
+    QMenu* opacityMenu = m_menu->addMenu(QStringLiteral("控件不透明度"));
+    QActionGroup* opacityGroup = new QActionGroup(this);
+    opacityGroup->setExclusive(true);
+    for (int value : { 75, 85, 100 }) {
+        QAction* action = opacityMenu->addAction(QStringLiteral("%1%").arg(value));
+        action->setCheckable(true);
+        action->setData(value);
+        opacityGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, value]() {
+            AppSettings::setOpacityPercent(value);
+            applyOpacity(value);
+            updateMenuState();
+            updateStatusBar();
+        });
+    }
+
+    m_menu->addSeparator();
+    QAction* auditAction = m_menu->addAction(QStringLiteral("打开审计日志目录"));
+    connect(auditAction, &QAction::triggered, this, [this]() {
+        const QString folder = QFileInfo(AuditLog::instance().filePath()).absolutePath();
+        QProcess::startDetached(QStringLiteral("explorer.exe"), QStringList{ QDir::toNativeSeparators(folder) });
+    });
+
+    QAction* aboutAction = m_menu->addAction(QStringLiteral("关于 SudoNative"));
+    connect(aboutAction, &QAction::triggered, this, [this]() {
+        QMessageBox::about(this, QStringLiteral("关于 SudoNative"),
+                           QStringLiteral("SudoNative %1\n\nWindows 原生调试 / 诊断工具箱。\n"
+                                          "危险能力仅在完全模式下放开，每个动作都会二次确认并写入审计日志。")
+                               .arg(QStringLiteral(SN_VERSION_STRING)));
+    });
+
+    m_menuButton->setMenu(m_menu);
+}
+void MainWindow::applyAppearance()
+{
+    Theme::setDarkMode(AppSettings::darkMode());
+    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent()));
+    applyOpacity(AppSettings::opacityPercent());
+}
+
+void MainWindow::applyOpacity(int percent)
+{
+    // V2：透明度只作用于控件（见 Theme::globalStyleSheet），整窗不再半透明
+    Q_UNUSED(percent);
+    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent()));
+}
+
+void MainWindow::applyWindowPreset()
+{
+    const int preset = AppSettings::windowPreset();
+    switch (preset) {
+    case 1:
+        if (isMaximized())
+            showNormal();
+        resize(1280, 800);
+        break;
+    case 2:
+        if (isMaximized())
+            showNormal();
+        resize(1440, 900);
+        break;
+    case 3:
+        if (isMaximized())
+            showNormal();
+        resize(1600, 1000);
+        break;
+    case 4:
+        showMaximized();
+        break;
+    default:
+        break;
+    }
+    clampToScreen();
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    // 原生边框只有显示后才确定宽度；再钳一次，避免整窗比屏幕宽出边框那十几像素
+    QTimer::singleShot(0, this, &MainWindow::clampToScreen);
+}
+
+void MainWindow::clampToScreen()
+{
+    if (isMaximized())
+        return;
+    QScreen* current = screen();
+    if (!current)
+        return;
+    const QRect avail = current->availableGeometry();
+    const int borderW = qMax(0, frameGeometry().width() - width());
+    const int borderH = qMax(0, frameGeometry().height() - height());
+    // 再留 2px 余量，避免窗口贴边时被任务栏/边框吃掉像素
+    const QSize target(qMin(size().width(), avail.width() - borderW - 2),
+                       qMin(size().height(), avail.height() - borderH - 2));
+    if (target != size())
+        resize(target);
+    QRect frame = frameGeometry();
+    frame.moveTo(qBound(avail.left(), frame.left(), qMax(avail.left(), avail.right() - frame.width() + 1)),
+                 qBound(avail.top(), frame.top(), qMax(avail.top(), avail.bottom() - frame.height() + 1)));
+    move(frame.topLeft());
+}
+
+void MainWindow::openSettings()
+{
+    SettingsDialog dialog(m_privilege.isElevated, this);
+    connect(&dialog, &SettingsDialog::settingsChanged, this, &MainWindow::onSettingsChanged);
+    connect(&dialog, &SettingsDialog::resolutionChanged, this,
+            [this](int scale, int preset, QSize size) {
+                AppSettings::setScalePercent(scale);
+                AppSettings::setWindowPreset(preset);
+                applyAppearance();
+                if (preset == 0) {
+                    if (isMaximized())
+                        showNormal();
+                    resize(size);
+                    clampToScreen();
+                } else {
+                    applyWindowPreset();
+                }
+                AppSettings::setWindowGeometry(saveGeometry());
+            });
+    dialog.exec();
+}
+
+void MainWindow::onSettingsChanged()
+{
+    applyAppearance();
+    applyWindowPreset();
+
+    m_sampler->setInterval(AppSettings::refreshIntervalMs());
+    m_processPage->applyInterval(AppSettings::refreshIntervalMs());
+    m_resourcePage->setRefreshInterval(AppSettings::refreshIntervalMs());
+
+    m_readOnly = m_privilege.isElevated ? !AppSettings::fullMode() : false;
+    m_processPage->setReadOnly(m_readOnly);
+    m_homePage->refreshPrivilege(m_privilege, m_readOnly);
+    updateMenuState();
+
+    refreshPolicy();
+    updateStatusBar();
+
+    if (!m_readOnly && m_privilege.isElevated)
+        autoLoadKernelComponent();
+}
+
+void MainWindow::refreshPrivilege()
+{
+    m_privilege = queryPrivilegeStatus();
+
+    m_homePage->refreshPrivilege(m_privilege, m_readOnly);
+    m_processPage->setPrivilege(m_privilege);
+    updatePermissionChips();
+    updateModeChips();
+    updateStatusBar();
+}
+
+void MainWindow::updatePermissionChips()
+{
+
+    if (m_privilege.isElevated) {
+        // 顶栏只放短状态，SeDebug 细节在工具提示与菜单里，省出横向空间给导航
+        m_permissionChip->setText(m_privilege.debugPrivilegeEnabled ? QStringLiteral("管理员 · SeDebug")
+                                                                    : QStringLiteral("管理员"));
+        m_permissionChip->setToolTip(m_privilege.debugPrivilegeEnabled
+                                         ? QStringLiteral("管理员权限 · SeDebugPrivilege 已启用")
+                                         : QStringLiteral("管理员权限 · SeDebugPrivilege 未启用（菜单里可启用）"));
+        m_permissionChip->setObjectName(m_privilege.debugPrivilegeEnabled ? QStringLiteral("ChipOk")
+                                                                         : QStringLiteral("ChipWarn"));
+    } else {
+        m_permissionChip->setText(QStringLiteral("普通权限"));
+        m_permissionChip->setObjectName(QStringLiteral("ChipWarn"));
+    }
+    m_permissionChip->style()->unpolish(m_permissionChip);
+    m_permissionChip->style()->polish(m_permissionChip);
+}
+
+void MainWindow::updateModeChips()
+{
+    if (!m_privilege.isElevated) {
+        m_modeChip->setText(QStringLiteral("安全模式（普通权限）"));
+        m_modeChip->setObjectName(QStringLiteral("ChipWarn"));
+    } else if (m_readOnly) {
+        m_modeChip->setText(QStringLiteral("安全模式"));
+        m_modeChip->setObjectName(QStringLiteral("ChipMuted"));
+    } else {
+        m_modeChip->setText(QStringLiteral("完全模式"));
+        m_modeChip->setObjectName(QStringLiteral("ChipDanger"));
+    }
+    m_modeChip->setToolTip(m_readOnly ? QStringLiteral("只读：危险能力全部禁用")
+                                      : QStringLiteral("完全模式：用户态危险能力已放开"));
+    m_modeChip->style()->unpolish(m_modeChip);
+    m_modeChip->style()->polish(m_modeChip);
+}
+
+void MainWindow::updateMenuState()
+{
+    if (!m_menu)
+        return;
+
+    m_modeAction->setText(m_readOnly ? QStringLiteral("进入完全模式（本次运行）")
+                                     : QStringLiteral("切换为安全模式"));
+    m_modeAction->setEnabled(m_privilege.isElevated);
+
+    const QString debugText = m_privilege.debugPrivilegeEnabled
+                                  ? QStringLiteral("SeDebugPrivilege：已启用")
+                                  : (m_privilege.debugPrivilegePresent
+                                         ? QStringLiteral("启用 SeDebugPrivilege（当前未启用）")
+                                         : QStringLiteral("SeDebugPrivilege：令牌中不存在"));
+    m_debugAction->setText(debugText);
+    m_debugAction->setEnabled(!m_privilege.debugPrivilegeEnabled);
+
+    m_elevateAction->setVisible(!m_privilege.isElevated);
+    m_darkAction->setChecked(AppSettings::darkMode());
+
+    // 勾选当前不透明度
+    for (QAction* action : m_menu->findChildren<QAction*>()) {
+        if (action->data().isValid() && action->data().toInt() > 0)
+            action->setChecked(action->data().toInt() == AppSettings::opacityPercent());
+    }
+
+    m_menuButton->setToolTip(QStringLiteral("权限：%1 · 模式：%2 · 不透明度 %3%")
+                                 .arg(m_privilege.isElevated ? QStringLiteral("管理员") : QStringLiteral("普通权限"),
+                                      m_readOnly ? QStringLiteral("安全模式") : QStringLiteral("完全模式"),
+                                      QString::number(AppSettings::opacityPercent())));
+}
+void MainWindow::handleElevateRequest()
+{
+    if (m_privilege.isElevated) {
+        QMessageBox::information(this, QStringLiteral("以管理员重启"),
+                                 QStringLiteral("当前已是管理员权限。"));
+        return;
+    }
+    if (!Dialogs::confirmElevateRequest(this))
+        return;
+
+    QString error;
+    if (!launchElevated(QStringLiteral("--elevated"), &error)) {
+        AuditLog::instance().record(QStringLiteral("elevate-request"), GetCurrentProcessId(), QString(),
+                                    false, 0, error);
+        QMessageBox::warning(this, QStringLiteral("提权失败"), error);
+        return;
+    }
+
+    AuditLog::instance().record(QStringLiteral("elevate-request"), GetCurrentProcessId(), QString(), true, 0,
+                                QStringLiteral("已通过 ShellExecuteEx(runas) 启动管理员实例"));
+    QApplication::quit();
+}
+
+void MainWindow::handleEnableDebug()
+{
+    if (!Dialogs::confirmEnableDebugPrivilege(this))
+        return;
+
+    QString error;
+    const bool ok = enableDebugPrivilege(&error);
+    AuditLog::instance().record(QStringLiteral("enable-sedebug"), GetCurrentProcessId(), QString(), ok, 0,
+                                ok ? QStringLiteral("SeDebugPrivilege 已启用") : error);
+
+    if (!ok) {
+        QMessageBox::warning(this, QStringLiteral("启用 SeDebugPrivilege 失败"),
+                             QStringLiteral("%1\n\n危险能力保持禁用：降低完整性级别需要 SeDebugPrivilege。").arg(error));
+        refreshPrivilege();
+        refreshPolicy();
+        return;
+    }
+
+    refreshPrivilege();
+    refreshPolicy();
+    updateMenuState();
+    statusBar()->showMessage(QStringLiteral("SeDebugPrivilege 已启用，已记入审计日志。"), 8000);
+}
+
+void MainWindow::handleToggleMode()
+{
+    if (!m_privilege.isElevated) {
+        QMessageBox::information(this, QStringLiteral("启动模式"),
+                                 QStringLiteral("完全模式需要管理员权限，请先“以管理员重启”。"));
+        return;
+    }
+    const bool enableFull = m_readOnly;
+    if (!DangerDialogs::confirmFullMode(this, enableFull))
+        return;
+    toggleFullMode(enableFull);
+}
+
+void MainWindow::toggleFullMode(bool full)
+{
+    AppSettings::setFullMode(full);
+    AppSettings::setReadOnlyMode(!full);
+    m_readOnly = !full;
+
+    AuditLog::instance().record(QStringLiteral("mode-change"), GetCurrentProcessId(), QString(), true, 0,
+                                full ? QStringLiteral("进入完全模式（用户态危险能力统一放开）")
+                                     : QStringLiteral("切换为安全模式"));
+    if (!full) {
+        // 切回安全模式时同时收回危险能力开关，避免下次启动自动放开
+        AppSettings::setAllowIntegrityChange(false);
+        AppSettings::setAllowImageDelete(false);
+        AppSettings::setAllowKernelComponent(false);
+    } else {
+        AppSettings::setAllowIntegrityChange(true);
+        AppSettings::setAllowImageDelete(true);
+        AppSettings::setAllowKernelComponent(true);
+    }
+
+    m_processPage->setReadOnly(m_readOnly);
+    m_homePage->refreshPrivilege(m_privilege, m_readOnly);
+    updateMenuState();
+    updateModeChips();
+    refreshPolicy();
+    updateStatusBar();
+
+    if (full) {
+        autoLoadKernelComponent();
+        statusBar()->showMessage(QStringLiteral("已进入完全模式：危险操作均需确认，PID 0/4 与系统关键进程仍为硬性拒绝。"),
+                                 8000);
+    } else {
+        statusBar()->showMessage(QStringLiteral("已切换为安全模式：危险能力全部禁用。"), 8000);
+    }
+}
+
+void MainWindow::autoLoadKernelComponent()
+{
+    if (m_readOnly || !m_privilege.isElevated)
+        return;
+
+    const KernelStatus status = queryKernelStatus();
+    if (status.state == KernelComponentState::Running)
+        return;
+    if (!status.fileExists) {
+        statusBar()->showMessage(QStringLiteral("完全模式：未找到 SudoNativeCore.sys，内核结束进程不可用。"), 8000);
+        AuditLog::instance().record(QStringLiteral("kernel-enable"), GetCurrentProcessId(), QString(), false, 0,
+                                    QStringLiteral("完全模式自动加载跳过：驱动文件缺失"));
+        return;
+    }
+
+    const KernelAction action = enableKernelComponent();
+    AuditLog::instance().record(QStringLiteral("kernel-enable"), GetCurrentProcessId(), QString(), action.ok,
+                                action.win32Error,
+                                QStringLiteral("完全模式自动加载：%1").arg(action.message));
+    refreshPolicy();
+
+    if (action.ok)
+        statusBar()->showMessage(QStringLiteral("完全模式：内核组件已自动部署并启动。"), 8000);
+    else
+        statusBar()->showMessage(QStringLiteral("完全模式：内核组件自动加载失败（%1）。").arg(action.message),
+                                 10000);
+}
+
+void MainWindow::startCrosshair()
+{
+    if (!m_picker) {
+        m_picker = new CrosshairPicker(this);
+        connect(m_picker, &CrosshairPicker::picked, this, [this](quint32 pid, const WindowTarget& target) {
+            Q_UNUSED(pid);
+            m_processPage->applyCrosshairTarget(target);
+        });
+        connect(m_picker, &CrosshairPicker::cancelled, this, [this]() {
+            statusBar()->showMessage(QStringLiteral("已取消应用瞄准镜。"), 4000);
+        });
+    }
+    m_picker->start();
+}
+
+void MainWindow::refreshPolicy()
+{
+    ActionPolicy policy;
+    policy.safeMode = m_readOnly;
+    policy.allowTerminate = !m_readOnly;
+    policy.allowCrosshair = true;
+
+    if (m_readOnly)
+        policy.terminateHint = QStringLiteral("安全模式：结束进程已禁用（横幅或设置中切换为完全模式）");
+    else
+        policy.terminateHint = QStringLiteral("需要目标进程的 PROCESS_TERMINATE 权限");
+
+    const bool dangerBase = !m_readOnly && m_privilege.isElevated;
+    QStringList unmet;
+    if (m_readOnly)
+        unmet << QStringLiteral("安全模式");
+    else if (!m_privilege.isElevated)
+        unmet << QStringLiteral("需要管理员权限");
+
+    // V2.1：完全模式下用户态危险能力统一放开（不再逐项勾选），
+    // 但 PID 0 / 4 / 受保护进程 / Windows 保护目录始终由下层硬性拒绝；
+    // “删除自身映像”额外要求内核组件已加载（见 imageDeleteProtectionReason）。
+    policy.allowIntegrityChange = dangerBase;
+    if (policy.allowIntegrityChange)
+        policy.integrityHint = m_privilege.debugPrivilegeEnabled
+                                   ? QStringLiteral("只允许高完整性向低完整性降级")
+                                   : QStringLiteral("只允许降级；未启用 SeDebugPrivilege 时高完整性目标会失败");
+    else
+        policy.integrityHint = unmet.join(QStringLiteral(" · "));
+
+    policy.allowImageDelete = dangerBase;
+    if (!policy.allowImageDelete)
+        policy.imageHint = unmet.join(QStringLiteral(" · "));
+    else
+        policy.imageHint = QStringLiteral("删除前会二次确认；系统关键进程与 Windows 保护目录始终拒绝");
+
+    const KernelStatus kernel = queryKernelStatus();
+    const bool kernelGate = dangerBase;
+    policy.fullMode = !m_readOnly;
+    policy.allowKernelTerminate = kernelGate && kernel.state == KernelComponentState::Running
+                                  && kernel.deviceOpen;
+    if (policy.allowKernelTerminate)
+        policy.kernelHint = QStringLiteral("通过已加载的 SudoNativeCore 驱动结束进程");
+    else if (!kernelGate)
+        policy.kernelHint = unmet.join(QStringLiteral(" · "));
+    else if (!kernel.fileExists)
+        policy.kernelHint = QStringLiteral("未找到 SudoNativeCore.sys（本机无 WDK 时无法编译）");
+    else if (!kernel.serviceRunning)
+        policy.kernelHint = QStringLiteral("内核服务未运行：完全模式下会自动尝试部署并启动");
+    else
+        policy.kernelHint = QStringLiteral("设备不可打开：请检查签名 / 测试签名 / HVCI 状态");
+
+    m_processPage->setPolicy(policy);
+    m_hookDriverPage->setKernelAllowed(kernelGate);
+}
+
+void MainWindow::updateStatusBar()
+{
+    const QString permission = m_privilege.isElevated
+                                   ? QStringLiteral("权限：管理员 · 完整性 %1")
+                                         .arg(integrityLevelText(m_privilege.integrity))
+                                   : QStringLiteral("权限：普通权限（可查看基础进程信息）");
+
+    m_statusPermission->setText(QStringLiteral("%1 · %2 · 控件不透明度 %3%")
+                                    .arg(permission,
+                                         m_readOnly ? QStringLiteral("安全模式")
+                                                    : QStringLiteral("完全模式"),
+                                         QString::number(AppSettings::opacityPercent())));
+    m_statusPermission->setToolTip(QStringLiteral("审计日志：%1").arg(AuditLog::instance().filePath()));
+
+    if (m_statusSampling->text().isEmpty())
+        m_statusSampling->setText(QStringLiteral("等待首个采样…"));
+}
+
+void MainWindow::activateFromOtherInstance()
+{
+    if (isMinimized())
+        showNormal();
+    else
+        show();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    AppSettings::setWindowGeometry(saveGeometry());
+    if (m_sampler)
+        m_sampler->stopSampling();
+    QMainWindow::closeEvent(event);
+}
+
+} // namespace Sn
+
+
+
+
+
+
+
+
+

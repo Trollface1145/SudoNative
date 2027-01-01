@@ -1,0 +1,232 @@
+# Acceptance checklist (v0.3.1-Assessment)
+
+Derived from the V2 baseline [REQUIREMENTS_V2.en.md](REQUIREMENTS_V2.en.md) and the later correction
+rounds. Every item can be checked by hand on the build output.
+
+## 1. Privilege flow
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| P1 | Starts with normal privileges, no UAC prompt | Double-click the exe: manifest is `asInvoker`, no UAC dialog |
+| P2 | Top bar shows "normal privileges" | Top-right label, status bar and home "privilege state" |
+| P3 | "Restart as administrator" asks inside the app first | Dialog explaining UAC and SeDebugPrivilege |
+| P4 | Restart uses `ShellExecuteEx(runas)` | System UAC → new instance; the old instance exits |
+| P5 | Elevated instance is clearly distinguishable | Top-bar chips show administrator / integrity level / SeDebug / run mode |
+| P6 | Enabling SeDebugPrivilege is confirmed and audited | Confirmation dialog → on success an `enable-sedebug` audit record appears |
+| P7 | Failures are never silent | Dialog with `GetLastError` / `FormatMessage` |
+| P8 | No automatic escalation to SYSTEM / TrustedInstaller | No such code path exists |
+
+## 2. Process page
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| T1 | Table shows PID, PPID, name, path, command line, architecture, integrity, user, start time, threads, handles, working set, private bytes, CPU | All columns visible, horizontally scrollable |
+| T2 | Machine CPU via `GetSystemTimes`, per-process CPU via `GetProcessTimes` deltas | First sample shows "—", numbers from the second second on |
+| T3 | Memory via `GetProcessMemoryInfo`; inaccessible processes show "access denied" | System processes show "access denied" without elevation, never 0 |
+| T4 | 1 s refresh on a worker thread | Default 1 s; switching tables or paging does not stutter |
+| T5 | Line charts use a 120-sample ring buffer, painted with QPainter | After two minutes the chart start shifts left |
+| T6 | Pausing keeps history | Charts stop growing while paused and continue afterwards |
+| T7 | Search and sort | Filter by PID, name or path fragment; click headers to sort |
+| T8 | Selected PID and scroll position survive refreshes | Selection stays, scrollbar does not jump to top |
+| T9 | Terminating requires confirmation and writes audit | A `terminate` record appears in the audit log |
+| T10 | Process tree terminates children first | Audit order shows children before the parent |
+| T11 | Refuses PID 0 / 4 / System / Registry / own process / critical / protected | Those rows report "refused" and log `terminate-refused` |
+| T12 | Failures show `GetLastError` / `FormatMessage` | Failure dialog lists code and system message |
+
+## 3. Read-only pages and skeletons
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| R1 | System debug page lists drivers read-only | Name / path / base address; no write buttons in protected mode |
+| R2 | Network page shows TCP summary read-only | Protocol / local / remote / state / PID / process |
+| R3 | HookDriver danger buttons disabled in protected mode | Buttons greyed with the reason in tooltips |
+| R4 | Stability skeletons stay disabled | Stress buttons require full mode and a deployed driver |
+| R5 | No hidden injection / hook / clock capability | Driving code paths are visible in the UI and audited |
+
+## 4. Appearance
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V1 | Light theme, default 75% control opacity | First-run opacity is 75%; the top bar can switch 75 / 85 / 100 |
+| V2 | Accent is #2563EB → #06B6D4 | Active navigation items use the blue-cyan gradient |
+| V3 | Dense data areas use 88–92% white surfaces | Tables and charts use `rgba(255,255,255,92%)` |
+| V4 | No emoji | UI strings contain no emoji |
+| V5 | Fonts fall back Segoe UI Variable / Microsoft YaHei | Global font family chain |
+| V6 | 10 px card radii, 26–28 px rows | QSS radius 10 px, table row height 27 px |
+| V7 | First run shows the usage warning | Dialog appears and must be accepted before the main window |
+
+## 5. Engineering
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| E1 | Directories Core / UI / Driver / Docs / Tests / res | See repository root |
+| E2 | Single-instance lock | A second launch activates the existing window and exits |
+| E3 | Build outputs not in Git | `.gitignore` ignores `build/`, `*.exe`, `*.dll`, … |
+| E4 | x64 build | CMake asserts `CMAKE_SIZEOF_VOID_P == 8`; dumpbin / Task Manager shows 64-bit |
+| E5 | Log redaction | Audit contains time / operation / PID / path / result / error code only |
+| E6 | Plugin skeleton keeps risky capabilities disabled | Risk level defaults to refused in `Plugins/PluginApi.h` |
+
+## 6. Smoke tests
+
+```bat
+build\Release\SnSmoke.exe
+build\bin\Release\SnUiSmoke.exe -o build\ui_real
+```
+
+Expected: `SnSmoke` all green; `SnUiSmoke` reports "all pages passed" and writes `page_0..page_8.png`.
+
+## 7. V2 acceptance (0.2.0-alpha)
+
+### 7.1 Stage 0: appearance and observation
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-1 | Opacity applies to controls, not the window | At 75% the window behind does not shine through; buttons, inputs and top bar fade, tables and charts stay 88–92% white |
+| V2-2 | Resource page detail | Four overview cards + per logical core bars (4-column grid) + physical/committed bars + cache / paged / non-paged + process / thread / handle + uptime |
+| V2-3 | Right-click process details | Both the context menu and double-click open the dialog; 18 fields, "copy all" works |
+| V2-4 | Resolution adjustment | Settings → display: UI scale 100/110/125, four window presets, custom width and height; applies immediately, display mode untouched |
+| V2-5 | Startup mode | Starts safe; "enter full mode" requires confirmation; restart returns to safe mode |
+| V2-6 | Settings | Five groups (appearance / sampling / startup mode / kernel component / audit) all functional and applied immediately |
+
+### 7.2 Stage 1: crosshair picker
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-7 | Transparent crosshair overlay | Overlay dims the screen, draws crosshair, info card and top hint |
+| V2-8 | Correct picking chain | Title / class / PID / process name / path / integrity match Task Manager |
+| V2-9 | UWP proxy resolution | Targeting a UWP window is labelled "resolved from ApplicationFrameHost" with the real host PID |
+| V2-10 | Esc / right click cancels | Overlay disappears, status bar says "crosshair cancelled" |
+| V2-11 | Selection only | Left click selects the PID and shows a read-only box; no dangerous audit records |
+
+### 7.3 Stage 2: integrity downgrade
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-12 | Downgrade only | Target list contains only lower levels; high-integrity processes cannot pick high/system/protected |
+| V2-13 | Real downgrade succeeds | Downgrading a high-integrity Notepad to low logs `integrity-downgrade from=high to=low` |
+| V2-14 | Refusal scope | Own process, PID 0/4, critical and PPL processes report "refused" and log `integrity-refused` |
+| V2-15 | SeDebugPrivilege prerequisite | Prompts to enable it first instead of failing silently |
+| V2-16 | Errors visible | Failure dialog contains both `GetLastError` and `NTSTATUS` text |
+
+### 7.4 Stage 3: delete main image
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-17 | Windows protected directory refused | `C:\Windows\System32\notepad.exe` → "target is inside the Windows directory, deletion refused", audit `image-delete-refused` |
+| V2-18 | Prefixed paths refused | `\\?\C:\...` and `\\.\C:\...` are rejected (covered by the smoke test) |
+| V2-19 | Three fallbacks | Deletable files use `FileDispositionInformationEx`; locked ones fall back to delete-on-reboot and say so |
+| V2-20 | Confirmation shows risks | Dialog shows path, PID, execution order and risk notes |
+
+### 7.5 Stage 4: Ring 0 termination (optional)
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-21 | Driver not loaded by default | Without deployment the card reads "unavailable (not deployed)" and the Ring 0 item is greyed with "SudoNativeCore.sys not found" |
+| V2-22 | Three-step enabling | Full mode + allow kernel component + deploy confirmation; whichever is missing is named in the hint |
+| V2-23 | IOCTL whitelist | Only 0x800 (terminate) and 0x801 (capabilities); anything else returns `STATUS_INVALID_DEVICE_REQUEST` |
+| V2-24 | In-driver validation | `PsLookupProcessByProcessId` → refuse PID 0/4, PPL, critical image names → `ZwTerminateProcess`, returning `NTSTATUS` |
+| V2-25 | Limit hints | The card shows test signing / Secure Boot / HVCI state |
+| V2-26 | No out-of-scope capability | Driver source has no arbitrary memory access, no hiding, no PatchGuard/DSE bypass |
+
+### 7.6 Safety and appearance
+
+| ID | Check | How to verify |
+| --- | --- | --- |
+| V2-27 | All four action entry points | Toolbar danger menu and context menu both contain crosshair / integrity / image delete / Ring 0 terminate / details |
+| V2-28 | Red outline and default disabled | Safe mode greys everything dangerous; unselected items stay grey in full mode |
+| V2-29 | Audit action names | `integrity-downgrade`, `integrity-refused`, `image-delete`, `image-delete-refused`, `kernel-terminate`, `kernel-terminate-refused`, `mode-change`, `kernel-enable`, `kernel-disable` |
+| V2-30 | Appearance unchanged | Light blue-cyan theme, no emoji, default control opacity 75% |
+
+## 8. Measured records
+
+| Item | Result |
+| --- | --- |
+| `build.bat` one-command build | Passed; output `build\bin\Release\SudoNative.exe` |
+| `ctest -C Release` (`sn_smoke`, including a real terminate of a controlled child process plus audit read-back) | 27/27 OK |
+| Rendering of home / process / system debug / experimental / network / HookDriver pages | Verified with real screenshots, real data |
+| Single instance | Second launch exits immediately (exit 0), first instance stays |
+| Column widths and long paths | Explicit widths plus a stretching main column, no ellipsis cramping |
+
+### V2 record (2026-12-31, Windows 10 Pro 19044.1682 / i5-4460 / 1280×768)
+
+| Item | Result |
+| --- | --- |
+| Release build (VS 2022 + Qt 6.8.3 msvc2022_64) | Passed; no WDK on that machine, configure printed "skipping kernel driver build" as designed |
+| `SnSmoke.exe` | 42/42 passed (NTSTATUS text, integrity SIDs, protected directories, crosshair resolution, kernel paths, resource sampling, settings paths) |
+| Home / resource / process / HookDriver screenshots | Verified on the real machine; the resource page showed four core bars and the memory breakdown |
+| Settings dialog | Screenshotted; five groups and scroll content fine, combo boxes and resolution list usable |
+| Display and resolution dialog | Screenshotted; shows 1280×768 / DPI 96 / scale 100% |
+| Crosshair picker | Screenshotted; overlay, crosshair, info card and hint all present; real left-click confirm; Esc cancels with a status message |
+| Entering full mode | Screenshotted; confirmation lists four constraints; the mode chip changes and the banner offers safe mode |
+| Danger menu gating | All grey in safe mode; unselected items stay grey in full mode |
+| Integrity downgrade (real) | High-integrity Notepad downgraded to low; audit `integrity-downgrade from=high to=low` |
+| Image delete (refused path) | `notepad.exe` → "target is inside the Windows directory, deletion refused", audit `image-delete-refused` |
+| Ring 0 terminate (no driver) | Reports "kernel component not ready or policy not enabled" and "SudoNativeCore.sys not found"; nothing executed |
+| Process details | Screenshotted, 18 fields plus "copy all" |
+| Fix | Protected-process detection used `ProtectionLevel != 0`, which misjudged unprotected processes returning `0xFFFFFFFE` on Win10 19044; now only the low 3 bits of `PS_PROTECTION` are used, with sentinel exclusion |
+| Fix | The crosshair used to confirm on any left-button-up event, auto-confirming without a click; it now requires press-then-release with a 350 ms grace period |
+| Driver state | Source complete; no WDK on that machine, so it was not compiled or loaded, and the flows were verified through the "unavailable" branch |
+
+### V2.1 (0.2.1-alpha) record
+
+| ID | Item | Result | Notes |
+| --- | --- | --- | --- |
+| V21-1 | Splash screen | Passed | 520×300 blue-cyan gradient with name / version / step, about 0.7 s |
+| V21-2 | Startup wizard: resolution | Passed | UI scale 100/110/125, five window presets, monitor and DPI shown; size clamped to the available area (1280×768 verified) |
+| V21-3 | Startup wizard: mode | Passed | Protected selected by default; full mode unavailable when not elevated; full mode never persisted |
+| V21-4 | Dark theme | Passed | Top-bar toggle and settings; wizard, main window, resource cards and hex view all invert correctly |
+| V21-5 | Resource CPU split | Passed | Total card + four logical core bars + measurement notes |
+| V21-6 | Resource GPU split | Passed | DXGI reported Intel HD 4600 and Microsoft Basic Render Driver, budgets 2.0 / 3.6 GB, de-duplicated by LUID |
+| V21-7 | Resource memory / disk / network | Passed | Independent cards and notes per sub-page, same sampling cadence as the main table |
+| V21-8 | Hex editor | Passed | Opened SudoNative.exe (688 128 bytes) at 16 bytes per row; jumps, search, in-memory edit and save-copy all worked |
+| V21-9 | Full mode unlocks everything | Passed | The four danger capabilities become available; the three switches turn into read-only status |
+| V21-10 | Full mode auto-loads the driver | Passed (limited) | Auto-registers when the `.sys` exists; without the WDK it stopped at "SudoNativeCore.sys not found" and logged it |
+| V21-11 | Crosshair hitting itself | Passed (logic fix) | Walks down the Z order to the real top-level window; reports when only SudoNative's own windows are under the cursor |
+| V21-12 | Smoke test | Passed | SnSmoke 42/42 |
+
+Boundaries (explicitly not done): token-hijack escalation to SYSTEM / TrustedInstaller; removing the hard
+refusals for own process / PID 0/4 / protected processes / critical processes / Windows protected
+directories; real injection or testing on the stability page.
+
+### V2.2 (0.2.1-alpha) record
+
+| ID | Item | Result | Notes |
+| --- | --- | --- | --- |
+| V22-1 | Dark inputs / lists / scroll areas / radio / disabled states | Passed | Screenshotted, dark surfaces with light text |
+| V22-2 | Status chip contrast in dark mode | Passed | Separate palettes for ChipOk / ChipWarn / ChipDanger / ChipMuted |
+| V22-3 | Home page detail | Passed | Screen / DPI, system directory, install date, committed memory, virtual space, page size, frequency |
+| V22-4 | Resource line charts | Passed | CPU / memory / disk read-write / network send-receive / video memory, 120 points |
+| V22-5 | GPU adapter de-duplication | Passed | Three entries reduced to two on the real machine |
+| V22-6 | Window fits the screen | Passed | Client 1278×695, visible 1280×729 at 1280×768 |
+| V22-7 | Administrator banner removed | Passed | Top bar keeps only privilege chip, mode chip and menu |
+| V22-8 | Process table density | Passed | 25 columns incl. session / protection / GDI / USER / peak working set / virtual size / page faults / priority / file description / company |
+| V22-9 | Process detail rows | Passed | 23 fields |
+| V22-10 | Memory enumerate / read / modify | Passed | 961 regions, 16 KB hex view, confirmation plus audit on write; disabled in protected mode |
+| V22-11 | Smoke test | Passed | SnSmoke 42/42 |
+| V22-12 | Capture / driver management | Not implemented then | Delivered later as SnCapture / SnFlow / SnStable drivers plus the driver cards |
+
+## 9. V3.1 acceptance (0.3.1-Assessment)
+
+Verification environment: Windows 10 Pro 19044.1682, i5-4460, 1280×768, Qt 6.8.3 msvc2022_64,
+MSVC 2022, WDK 10.0.22621 installed on a non-system drive.
+
+| ID | Check | Result | Notes |
+| --- | --- | --- | --- |
+| V31-1 | Overview band uses line charts | Passed | CPU / memory / storage occupancy are 60-sample polylines with gradient fill instead of progress bars; `page_0.png` verified |
+| V31-2 | Stability page text no longer clipped | Passed | Parameter row moved to a two-row grid, driver card descriptions get a font-metric minimum height, whole page scrolls; `page_8.png` verified |
+| V31-3 | File privilege is non-recursive by default | Passed | "Recurse into children" checkbox unchecked by default, capped at 5000 objects, reparse points not followed, work runs on a worker thread so the UI cannot freeze |
+| V31-4 | Window thumbnails are on demand | Passed | Strip collapsed by default (list keeps full height), opened with the "Thumbnails" button, closable with "×"; `page_7.png` (closed) and `page_7_thumbs.png` (open) verified |
+| V31-5 | No crash when selecting a window | Passed | The old code fed an `HBITMAP` to `QImage` as a pixel pointer and crashed on every selection; now a `CreateDIBSection` surface is used, with `PrintWindow` and screen-region fallback |
+| V31-6 | Process page is a collapsible tree | Passed | Category rows span the full row; PID column width computed from font metrics (95 px measured) |
+| V31-7 | Startup order | Passed | startup menu → splash → main window |
+| V31-8 | Release build | Passed | 0 errors for `SudoNative`, `SnSmoke`, `SnUiSmoke` |
+| V31-9 | Core smoke test | Passed | All `SnSmoke` checks green |
+| V31-10 | UI smoke test | Passed | All nine pages rendered; thumbnail toggle open/close assertions pass; "all pages passed" |
+
+Known limits at this version:
+
+- Kernel drivers are unsigned: on 64-bit Windows they only load in test-signing mode
+  (`bcdedit / set testsigning on`), otherwise `StartService` fails with error 577.
+- The GPU page reports **this process's** video memory usage, not whole-machine usage.
+- Windows that refuse `PrintWindow` and are not drawable on screen show a "cannot capture" placeholder
+  instead of a black rectangle.

@@ -1,0 +1,515 @@
+#include "Core/KernelLink.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+
+#include <string>
+#include <cstring>
+
+#include <windows.h>
+#include <winioctl.h>
+
+#include "Core/NativeApi.h"
+#include "Core/Types.h"
+
+namespace Sn {
+
+namespace {
+
+// 与 Driver/SudoNativeCore/Public.h 完全一致
+constexpr ULONG kIoctlTerminateProcess =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA);
+
+struct SnTerminateRequest {
+    ULONG Pid;
+    ULONG Reserved;
+};
+
+struct SnTerminateResponse {
+    LONG Status;
+    ULONG TerminatedPid;
+    ULONG Reserved;
+};
+
+const wchar_t* kDevicePath = L"\\\\.\\SudoNativeCore";
+const wchar_t* kServiceName = L"SudoNativeCore";
+
+// 与 Driver/SudoNativeCore/Public.h 保持一致
+constexpr ULONG kIoctlMsrRead =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS);
+constexpr ULONG kIoctlMsrWrite =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x811, METHOD_BUFFERED, FILE_WRITE_DATA);
+constexpr ULONG kIoctlClockQuery =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x812, METHOD_BUFFERED, FILE_READ_DATA);
+constexpr ULONG kIoctlFileDelete =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, METHOD_BUFFERED, FILE_WRITE_DATA);
+
+constexpr ULONG kMsrPerfStatus = 0x198;
+constexpr ULONG kMsrPerfCtl = 0x199;
+constexpr ULONG kMsrHwpCap = 0x770;
+constexpr ULONG kMsrHwpRequest = 0x774;
+
+struct SnMsrRequest {
+    ULONG MsrIndex;
+    ULONG ProcessorNumber;
+    ULONGLONG Value;
+};
+
+struct SnMsrResponse {
+    LONG Status;
+    ULONG Reserved;
+    ULONGLONG Value;
+};
+
+struct SnClockResponse {
+    LONG Status;
+    ULONG ProcessorCount;
+    ULONGLONG PerfStatus;
+    ULONGLONG PerfControl;
+    ULONGLONG HwpCapabilities;
+    ULONGLONG HwpRequest;
+    ULONGLONG MaxNonTurboRatio;
+};
+
+HANDLE openKernelDevice()
+{
+    return CreateFileW(kDevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING, 0, nullptr);
+}
+
+KernelAction msrWrite(ULONG index, ULONGLONG value, ULONG processorNumber)
+{
+    KernelAction result;
+    HANDLE device = openKernelDevice();
+    if (device == INVALID_HANDLE_VALUE) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("打开内核设备失败：%1（需要先部署并启动内核组件）")
+                             .arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+
+    SnMsrRequest request{};
+    request.MsrIndex = index;
+    request.ProcessorNumber = processorNumber;
+    request.Value = value;
+    SnMsrResponse response{};
+    DWORD returned = 0;
+
+    const BOOL ok = DeviceIoControl(device, kIoctlMsrWrite, &request, sizeof(request), &response,
+                                    sizeof(response), &returned, nullptr);
+    const DWORD error = GetLastError();
+    CloseHandle(device);
+
+    if (!ok) {
+        result.win32Error = error;
+        result.message = QStringLiteral("IOCTL_SN_MSR_WRITE(0x%1) 失败：%2")
+                             .arg(index, 0, 16)
+                             .arg(win32ErrorText(error));
+        return result;
+    }
+    if (response.Status != 0) {
+        result.ntstatus = response.Status;
+        result.message = QStringLiteral("驱动拒绝写入 MSR 0x%1：%2")
+                             .arg(index, 0, 16)
+                             .arg(NativeApi::ntstatusText(response.Status));
+        return result;
+    }
+
+    result.ok = true;
+    result.message = QStringLiteral("已写入 MSR 0x%1 = 0x%2（旧值 0x%3）")
+                         .arg(index, 0, 16)
+                         .arg(value, 0, 16)
+                         .arg(response.Value, 0, 16);
+    return result;
+}
+
+QString driverPath()
+{
+    // 依次尝试：exe 同目录、Kernel 子目录、源码树 Driver/build
+    const QString base = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        QDir(base).filePath(QStringLiteral("SudoNativeCore.sys")),
+        QDir(base).filePath(QStringLiteral("kernel/SudoNativeCore.sys")),
+        QDir(base).filePath(QStringLiteral("../../Driver/build/Release/SudoNativeCore.sys")),
+    };
+    for (const QString& candidate : candidates) {
+        if (QFileInfo::exists(candidate))
+            return QDir::toNativeSeparators(QFileInfo(candidate).absoluteFilePath());
+    }
+    return QDir::toNativeSeparators(QFileInfo(candidates.first()).absoluteFilePath());
+}
+
+bool queryService(SC_HANDLE manager, bool* exists, bool* running)
+{
+    *exists = false;
+    *running = false;
+    SC_HANDLE service = OpenServiceW(manager, kServiceName, SERVICE_QUERY_STATUS);
+    if (!service)
+        return false;
+    *exists = true;
+    SERVICE_STATUS_PROCESS status{};
+    DWORD needed = 0;
+    if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status),
+                             sizeof(status), &needed)) {
+        *running = status.dwCurrentState == SERVICE_RUNNING;
+    }
+    CloseServiceHandle(service);
+    return true;
+}
+
+} // namespace
+
+QString kernelDriverFileName()
+{
+    return QStringLiteral("SudoNativeCore.sys");
+}
+
+QString kernelServiceName()
+{
+    return QStringLiteral("SudoNativeCore");
+}
+
+KernelStatus queryKernelStatus()
+{
+    KernelStatus status;
+    status.testSigning = NativeApi::testSigningEnabled();
+    status.secureBoot = NativeApi::secureBootEnabled();
+    status.hvci = NativeApi::hvciEnabled();
+
+    status.sysPath = driverPath();
+    status.fileExists = QFileInfo::exists(status.sysPath);
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (manager) {
+        queryService(manager, &status.serviceExists, &status.serviceRunning);
+        CloseServiceHandle(manager);
+    }
+
+    HANDLE device = CreateFileW(kDevicePath, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (device != INVALID_HANDLE_VALUE) {
+        status.deviceOpen = true;
+        CloseHandle(device);
+    }
+
+    if (status.deviceOpen && status.serviceRunning) {
+        status.state = KernelComponentState::Running;
+        status.detail = QStringLiteral("内核组件已加载，设备 \\Device\\SudoNativeCore 可打开。");
+    } else if (status.serviceExists && !status.serviceRunning) {
+        status.state = KernelComponentState::Installed;
+        status.detail = QStringLiteral("服务已注册但未运行。");
+    } else {
+        status.state = KernelComponentState::Unavailable;
+        if (!status.fileExists) {
+            status.detail = QStringLiteral("未找到 %1：本机未编译/未部署内核组件。")
+                                .arg(kernelDriverFileName());
+        } else if (!status.testSigning) {
+            status.detail = QStringLiteral("驱动文件存在，但系统未启用测试签名（bcdedit /set testsigning on）。");
+        } else {
+            status.detail = QStringLiteral("驱动文件存在但服务未注册，可在“启用内核组件”中注册并启动。");
+        }
+    }
+    return status;
+}
+
+KernelAction enableKernelComponent()
+{
+    KernelAction result;
+
+    const KernelStatus status = queryKernelStatus();
+    if (!status.fileExists) {
+        result.message = QStringLiteral("找不到 %1，请先按 Docs/KERNEL.md 编译并放到程序目录。")
+                             .arg(kernelDriverFileName());
+        return result;
+    }
+    if (!status.testSigning) {
+        result.win32Error = ERROR_INVALID_PARAMETER;
+        result.message = QStringLiteral("系统未启用测试签名：未签名/测试签名驱动无法加载。"
+                                        "请以管理员执行 bcdedit /set testsigning on 后重启，"
+                                        "或在 HVCI / Secure Boot 环境下使用正式签名驱动。");
+        return result;
+    }
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
+    if (!manager) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("打开服务控制管理器失败（需要管理员权限）：%1")
+                             .arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+
+    const std::wstring sysPath = status.sysPath.toStdWString();
+    SC_HANDLE service = CreateServiceW(manager, kServiceName, kServiceName, SERVICE_ALL_ACCESS,
+                                       SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+                                       sysPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (!service) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_SERVICE_EXISTS) {
+            CloseServiceHandle(manager);
+            result.win32Error = error;
+            result.message = QStringLiteral("注册内核服务失败：%1").arg(win32ErrorText(error));
+            return result;
+        }
+        service = OpenServiceW(manager, kServiceName, SERVICE_ALL_ACCESS);
+        if (!service) {
+            const DWORD openError = GetLastError();
+            CloseServiceHandle(manager);
+            result.win32Error = openError;
+            result.message = QStringLiteral("打开已存在的内核服务失败：%1").arg(win32ErrorText(openError));
+            return result;
+        }
+    }
+
+    if (!StartServiceW(service, 0, nullptr)) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        result.win32Error = error;
+        if (error == ERROR_SERVICE_ALREADY_RUNNING) {
+            result.ok = true;
+            result.message = QStringLiteral("内核组件已在运行。");
+        } else if (error == 577) {
+            result.message = QStringLiteral("驱动签名校验失败（错误 577）：请启用测试签名或使用正式签名驱动。");
+        } else {
+            result.message = QStringLiteral("启动内核服务失败：%1").arg(win32ErrorText(error));
+        }
+        return result;
+    }
+
+    // 等待设备可打开
+    for (int i = 0; i < 20; ++i) {
+        HANDLE device = CreateFileW(kDevicePath, GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (device != INVALID_HANDLE_VALUE) {
+            CloseHandle(device);
+            result.ok = true;
+            break;
+        }
+        Sleep(50);
+    }
+
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+
+    if (!result.ok) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("服务已启动，但设备对象无法打开：%1")
+                             .arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+    result.message = QStringLiteral("内核组件已加载并可通过白名单 IOCTL 访问。");
+    return result;
+}
+
+KernelAction disableKernelComponent()
+{
+    KernelAction result;
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("打开服务控制管理器失败：%1").arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+
+    SC_HANDLE service = OpenServiceW(manager, kServiceName, SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS);
+    if (!service) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(manager);
+        if (error == ERROR_SERVICE_DOES_NOT_EXIST) {
+            result.ok = true;
+            result.message = QStringLiteral("内核服务本来就不存在。");
+            return result;
+        }
+        result.win32Error = error;
+        result.message = QStringLiteral("打开内核服务失败：%1").arg(win32ErrorText(error));
+        return result;
+    }
+
+    SERVICE_STATUS status{};
+    if (!ControlService(service, SERVICE_CONTROL_STOP, &status)) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_SERVICE_NOT_ACTIVE) {
+            result.win32Error = error;
+            result.message = QStringLiteral("停止内核服务失败：%1").arg(win32ErrorText(error));
+            CloseServiceHandle(service);
+            CloseServiceHandle(manager);
+            return result;
+        }
+    }
+
+    if (!DeleteService(service)) {
+        const DWORD error = GetLastError();
+        result.win32Error = error;
+        result.message = QStringLiteral("删除内核服务失败：%1").arg(win32ErrorText(error));
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        return result;
+    }
+
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+    result.ok = true;
+    result.message = QStringLiteral("内核组件已停止并注销。");
+    return result;
+}
+
+KernelAction kernelTerminateProcess(quint32 pid)
+{
+    KernelAction result;
+
+    HANDLE device = CreateFileW(kDevicePath, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (device == INVALID_HANDLE_VALUE) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("打开内核组件设备失败：%1").arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+
+    SnTerminateRequest request{};
+    request.Pid = pid;
+    SnTerminateResponse response{};
+    DWORD returned = 0;
+
+    const BOOL ok = DeviceIoControl(device, kIoctlTerminateProcess, &request, sizeof(request), &response,
+                                    sizeof(response), &returned, nullptr);
+    const DWORD error = GetLastError();
+    CloseHandle(device);
+
+    if (!ok) {
+        result.win32Error = error;
+        result.message = QStringLiteral("IOCTL_SN_TERMINATE_PROCESS 失败：%1").arg(win32ErrorText(error));
+        return result;
+    }
+
+    result.ntstatus = response.Status;
+    if (response.Status == 0) {
+        result.ok = true;
+        result.message = QStringLiteral("内核组件已终止 PID %1。").arg(response.TerminatedPid);
+    } else {
+        result.message = QStringLiteral("内核返回 NTSTATUS %1（PID %2）。")
+                             .arg(NativeApi::ntstatusText(response.Status))
+                             .arg(response.TerminatedPid);
+    }
+    return result;
+}
+
+namespace {
+
+// 与 Driver/SudoNativeCore/Public.h 一致的变长删除请求头
+struct SnFileDeleteHeader {
+    ULONG PathLengthBytes;
+    ULONG Flags;
+};
+
+struct SnFileDeleteResponse {
+    LONG Status;
+    ULONG Deleted;
+    ULONG Reserved;
+};
+
+} // namespace
+
+KernelAction deleteFileAtKernel(const QString& path)
+{
+    KernelAction result;
+
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) {
+        result.message = QStringLiteral("路径为空，无法交给内核删除。");
+        return result;
+    }
+
+    HANDLE device = openKernelDevice();
+    if (device == INVALID_HANDLE_VALUE) {
+        result.win32Error = GetLastError();
+        result.message = QStringLiteral("打开内核设备失败：%1（需要先部署并启动内核组件）")
+                             .arg(win32ErrorText(result.win32Error));
+        return result;
+    }
+
+    const QString native = QDir::toNativeSeparators(trimmed);
+    QByteArray pathUtf16(reinterpret_cast<const char*>(native.utf16()), native.size() * 2);
+
+    QByteArray request;
+    request.resize(static_cast<int>(sizeof(SnFileDeleteHeader)) + pathUtf16.size() + 2);
+    auto* header = reinterpret_cast<SnFileDeleteHeader*>(request.data());
+    header->PathLengthBytes = static_cast<ULONG>(pathUtf16.size());
+    header->Flags = 0;
+    memcpy(request.data() + sizeof(SnFileDeleteHeader), pathUtf16.constData(),
+           static_cast<size_t>(pathUtf16.size()));
+    request[request.size() - 2] = '\0';
+    request[request.size() - 1] = '\0';
+
+    SnFileDeleteResponse response{};
+    DWORD returned = 0;
+    const BOOL ok = DeviceIoControl(device, kIoctlFileDelete, request.data(),
+                                    static_cast<DWORD>(request.size()), &response, sizeof(response),
+                                    &returned, nullptr);
+    const DWORD error = GetLastError();
+    CloseHandle(device);
+
+    if (!ok) {
+        result.win32Error = error;
+        result.message = QStringLiteral("IOCTL_SN_FILE_DELETE 失败：%1").arg(win32ErrorText(error));
+        return result;
+    }
+
+    result.ntstatus = response.Status;
+    if (response.Status == 0 && response.Deleted != 0) {
+        result.ok = true;
+        result.message = QStringLiteral("已通过内核句柄标记删除：%1").arg(native);
+    } else {
+        result.message = QStringLiteral("内核拒绝删除：NTSTATUS %1（%2）")
+                             .arg(NativeApi::ntstatusText(response.Status))
+                             .arg(native);
+    }
+    return result;
+}
+
+CpuClockSnapshot queryCpuClock()
+{
+    CpuClockSnapshot snapshot;
+
+    HANDLE device = openKernelDevice();
+    if (device == INVALID_HANDLE_VALUE) {
+        snapshot.message = QStringLiteral("打开内核设备失败：%1（需要先部署并启动内核组件）")
+                               .arg(win32ErrorText(GetLastError()));
+        return snapshot;
+    }
+
+    SnClockResponse response{};
+    DWORD returned = 0;
+    const BOOL ok = DeviceIoControl(device, kIoctlClockQuery, nullptr, 0, &response, sizeof(response),
+                                    &returned, nullptr);
+    const DWORD error = GetLastError();
+    CloseHandle(device);
+
+    if (!ok) {
+        snapshot.message = QStringLiteral("IOCTL_SN_CPU_CLOCK_QUERY 失败：%1").arg(win32ErrorText(error));
+        return snapshot;
+    }
+
+    snapshot.ok = true;
+    snapshot.processorCount = response.ProcessorCount;
+    snapshot.perfStatus = response.PerfStatus;
+    snapshot.perfControl = response.PerfControl;
+    snapshot.hwpCapabilities = response.HwpCapabilities;
+    snapshot.hwpRequest = response.HwpRequest;
+    snapshot.maxNonTurboRatio = response.MaxNonTurboRatio;
+    snapshot.message = QStringLiteral("已从内核身份读取 %1 个处理器的频率寄存器").arg(response.ProcessorCount);
+    return snapshot;
+}
+
+KernelAction writePerfControl(quint64 value, quint32 processorNumber)
+{
+    return msrWrite(kMsrPerfCtl, value, processorNumber);
+}
+
+KernelAction writeHwpRequest(quint64 value, quint32 processorNumber)
+{
+    return msrWrite(kMsrHwpRequest, value, processorNumber);
+}
+
+} // namespace Sn

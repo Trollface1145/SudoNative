@@ -1,0 +1,447 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(SudoNative VERSION 0.3.1 LANGUAGES C CXX)
+
+# ---------------------------------------------------------------------------
+# SudoNative (Sn) v0.3.1-Assessment
+# Windows 原生调试/诊断工具箱 —— V2：分阶段放开危险能力 + 详细资源视图
+# 构建要求：MSVC Build Tools 2022 x64 + Qt 6 Widgets (msvc2022_64, 动态链接)
+# 可选：Windows Driver Kit（仅用于构建 Driver/SudoNativeCore 内核组件）
+# ---------------------------------------------------------------------------
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_INCLUDE_CURRENT_DIR ON)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "SudoNative 仅支持 Windows 构建。")
+endif()
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "SudoNative 仅支持 x64 构建（当前指针宽度不是 8 字节）。")
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
+
+set(SN_CORE_SOURCES
+    Core/Types.h
+    Core/Types.cpp
+    Core/AuditLog.h
+    Core/AuditLog.cpp
+    Core/Privilege.h
+    Core/Privilege.cpp
+    Core/SystemInfo.h
+    Core/SystemInfo.cpp
+    Core/ProcessSampler.h
+    Core/ProcessSampler.cpp
+    Core/ProcessActions.h
+    Core/ProcessActions.cpp
+    Core/ReadOnlyQueries.h
+    Core/ReadOnlyQueries.cpp
+    Core/Settings.h
+    Core/Settings.cpp
+    Core/NativeApi.h
+    Core/NativeApi.cpp
+    Core/GpuMetrics.h
+    Core/GpuMetrics.cpp
+    Core/SystemMetrics.h
+    Core/SystemMetrics.cpp
+    Core/IntegrityActions.h
+    Core/IntegrityActions.cpp
+    Core/FileActions.h
+    Core/FileActions.cpp
+    Core/FilePrivilege.h
+    Core/FilePrivilege.cpp
+    Core/KernelLink.h
+    Core/KernelLink.cpp
+    Core/WindowTarget.h
+    Core/WindowTarget.cpp
+    Core/HardwareInfo.h
+    Core/HardwareInfo.cpp
+    Core/SignatureCheck.h
+    Core/SignatureCheck.cpp
+    Core/LaunchHelper.h
+    Core/LaunchHelper.cpp
+    Core/WindowManager.h
+    Core/WindowManager.cpp
+    Core/RegistryBrowser.h
+    Core/RegistryBrowser.cpp
+    Core/ShellMenu.h
+    Core/ShellMenu.cpp
+    Core/ActionPolicy.h
+    Core/ProcessDebug.h
+    Core/ProcessDebug.cpp
+    Core/ProcessIntrospect.h
+    Core/ProcessIntrospect.cpp
+    Core/NetExtra.h
+    Core/NetExtra.cpp
+    Core/KernelMonitor.h
+    Core/KernelMonitor.cpp
+    Core/DebugSession.h
+    Core/DebugSession.cpp
+    Core/Injection.h
+    Core/Injection.cpp
+    Core/RemoteHook.h
+    Core/RemoteHook.cpp
+    Core/DriverHost.h
+    Core/DriverHost.cpp
+)
+
+set(SN_UI_SOURCES
+    UI/Theme.h
+    UI/Theme.cpp
+    UI/GlassHelper.h
+    UI/GlassHelper.cpp
+    UI/NavBar.h
+    UI/NavBar.cpp
+    UI/ChartWidget.h
+    UI/ChartWidget.cpp
+    UI/ProcessTableModel.h
+    UI/ProcessTableModel.cpp
+    UI/ProcessGroupModel.h
+    UI/ProcessGroupModel.cpp
+    UI/ProcessFilterProxy.h
+    UI/ProcessFilterProxy.cpp
+    UI/Dialogs.h
+    UI/Dialogs.cpp
+    UI/DangerDialogs.h
+    UI/DangerDialogs.cpp
+    UI/HomePage.h
+    UI/HomePage.cpp
+    UI/ResourcePage.h
+    UI/ResourcePage.cpp
+    UI/ProcessPage.h
+    UI/ProcessPage.cpp
+    UI/ProcessDetailDialog.h
+    UI/ProcessDetailDialog.cpp
+    UI/MemoryEditorDialog.h
+    UI/MemoryEditorDialog.cpp
+    UI/HexEditView.h
+    UI/HexEditView.cpp
+    UI/Sparkline.h
+    UI/Sparkline.cpp
+    UI/CrosshairPicker.h
+    UI/CrosshairPicker.cpp
+    UI/ResolutionDialog.h
+    UI/ResolutionDialog.cpp
+    UI/HexEditorPage.h
+    UI/HexEditorPage.cpp
+    UI/EditorPage.h
+    UI/EditorPage.cpp
+    UI/StartupDialog.h
+    UI/StartupDialog.cpp
+    UI/SettingsDialog.h
+    UI/SettingsDialog.cpp
+    UI/ReadOnlyPages.h
+    UI/ReadOnlyPages.cpp
+    UI/ToolsPages.h
+    UI/ToolsPages.cpp
+    UI/GearboxDialog.h
+    UI/GearboxDialog.cpp
+    UI/MainWindow.h
+    UI/MainWindow.cpp
+    main.cpp
+)
+
+add_executable(SudoNative WIN32
+    ${SN_CORE_SOURCES}
+    ${SN_UI_SOURCES}
+    res/app.rc
+    res/app.qrc
+)
+
+target_include_directories(SudoNative PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_compile_definitions(SudoNative PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    NTDDI_VERSION=0x0A000000
+    SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+)
+
+target_link_libraries(SudoNative PRIVATE
+    Qt6::Widgets
+    Qt6::Network
+    psapi
+    advapi32
+    shell32
+    dwmapi
+    iphlpapi
+    ws2_32
+    user32
+    ole32
+    dxgi
+    version
+    wintrust
+    crypt32
+    bcrypt
+    powrprof
+)
+
+if(MSVC)
+    target_compile_options(SudoNative PRIVATE /W4 /permissive- /utf-8 /EHsc)
+endif()
+
+set_target_properties(SudoNative PROPERTIES
+    OUTPUT_NAME "SudoNative"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ---------------------------------------------------------------------------
+# 冒烟测试（可选）：Tests/smoke.cpp
+# ---------------------------------------------------------------------------
+option(SN_BUILD_TESTS "构建 SudoNative 冒烟测试" ON)
+if(SN_BUILD_TESTS)
+    enable_testing()
+    add_executable(SnSmoke
+        Tests/smoke.cpp
+        Core/Types.cpp
+        Core/AuditLog.cpp
+        Core/Privilege.cpp
+        Core/SystemInfo.cpp
+        Core/ProcessSampler.cpp
+        Core/ProcessActions.cpp
+        Core/ReadOnlyQueries.cpp
+        Core/Settings.cpp
+        Core/NativeApi.cpp
+        Core/SystemMetrics.cpp
+        Core/IntegrityActions.cpp
+        Core/FileActions.cpp
+        Core/FilePrivilege.cpp
+        Core/KernelLink.cpp
+        Core/KernelMonitor.cpp
+        Core/DebugSession.cpp
+        Core/WindowTarget.cpp
+    )
+    target_include_directories(SnSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(SnSmoke PRIVATE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        NTDDI_VERSION=0x0A000000
+        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+    )
+    target_link_libraries(SnSmoke PRIVATE
+        Qt6::Core
+        psapi
+        advapi32
+        shell32
+        iphlpapi
+        ws2_32
+        version
+        wbemuuid
+        ole32
+        oleaut32
+    )
+    if(MSVC)
+        target_compile_options(SnSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    add_test(NAME sn_smoke COMMAND SnSmoke)
+
+    # 分组模型自检：不需要窗口系统，纯模型层
+    add_executable(SnGroupTest
+        Tests/group_model_test.cpp
+        Core/Types.cpp
+        Core/SignatureCheck.cpp
+        UI/Theme.cpp
+        UI/ProcessTableModel.cpp
+        UI/ProcessFilterProxy.cpp
+        UI/ProcessGroupModel.cpp
+    )
+    target_include_directories(SnGroupTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(SnGroupTest PRIVATE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        NTDDI_VERSION=0x0A000000
+        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+    )
+    target_link_libraries(SnGroupTest PRIVATE Qt6::Gui Qt6::Core wintrust crypt32 version)
+    if(MSVC)
+        target_compile_options(SnGroupTest PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    add_test(NAME sn_group_model COMMAND SnGroupTest)
+
+    # UI 冒烟：离屏构造主窗口，逐页切换并抓图（只读模式，不写系统状态）
+    set(SN_UI_SOURCES_NO_MAIN ${SN_UI_SOURCES})
+    list(REMOVE_ITEM SN_UI_SOURCES_NO_MAIN main.cpp)
+    add_executable(SnUiSmoke
+        Tests/ui_smoke.cpp
+        ${SN_CORE_SOURCES}
+        ${SN_UI_SOURCES_NO_MAIN}
+    )
+    target_include_directories(SnUiSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(SnUiSmoke PRIVATE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+        NTDDI_VERSION=0x0A000000
+        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+    )
+    target_link_libraries(SnUiSmoke PRIVATE
+        Qt6::Widgets
+        Qt6::Network
+        psapi
+        advapi32
+        shell32
+        dwmapi
+        iphlpapi
+        ws2_32
+        user32
+        ole32
+        dxgi
+        version
+        wintrust
+        crypt32
+        bcrypt
+        powrprof
+    )
+    if(MSVC)
+        target_compile_options(SnUiSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    set_target_properties(SnUiSmoke PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+endif()
+
+# ---------------------------------------------------------------------------
+# 内核组件（可选）：Driver/SudoNativeCore/SudoNativeCore.c
+# 仅当检测到 WDK 的 km 目录时才尝试构建；缺失时跳过并提示，不影响主程序。
+# ---------------------------------------------------------------------------
+option(SN_BUILD_DRIVER "尝试构建 SudoNativeCore 内核驱动（需要 WDK）" ON)
+
+if(SN_BUILD_DRIVER)
+    set(SN_WDK_CANDIDATES
+        "$ENV{WindowsSdkDir}Include"
+        "E:/WindowsKits/10/Include"
+        "C:/Program Files (x86)/Windows Kits/10/Include"
+        "C:/Program Files/Windows Kits/10/Include"
+    )
+
+    set(SN_WDM_INCLUDE "")
+    foreach(candidate IN LISTS SN_WDK_CANDIDATES)
+        if(candidate AND EXISTS "${candidate}")
+            file(GLOB version_dirs LIST_DIRECTORIES true "${candidate}/10.*")
+            list(SORT version_dirs COMPARE NATURAL ORDER DESCENDING)
+            foreach(version_dir IN LISTS version_dirs)
+                if(EXISTS "${version_dir}/km/wdm.h")
+                    set(SN_WDM_INCLUDE "${version_dir}/km")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(SN_WDM_INCLUDE)
+            break()
+        endif()
+    endforeach()
+
+    if(NOT SN_WDM_INCLUDE)
+        message(STATUS "SudoNativeCore: 未检测到 WDK 的 km 目录，跳过内核驱动构建（主程序不受影响）。")
+        message(STATUS "SudoNativeCore: 安装 Windows Driver Kit 后重新配置即可生成 SudoNativeCore.sys。")
+    else()
+        message(STATUS "SudoNative: 使用 WDM 头文件目录 ${SN_WDM_INCLUDE}")
+
+        # 内核库目录：<Kits>/Lib/<ver>/km/x64（由头文件目录推导，避免再写死盘符）
+        string(REPLACE "/Include/" "/Lib/" SN_WDK_LIB_DIR "${SN_WDM_INCLUDE}")
+        set(SN_WDK_LIB_DIR "${SN_WDK_LIB_DIR}/x64")
+
+        # sn_add_kernel_driver(<target> <sources...> [EXTRA_LIBS lib...])
+        function(sn_add_kernel_driver target)
+            cmake_parse_arguments(ARG "" "" "SOURCES;EXTRA_LIBS" ${ARGN})
+            add_library(${target} MODULE ${ARG_SOURCES})
+            target_include_directories(${target} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}
+                ${SN_WDM_INCLUDE}
+            )
+            target_compile_definitions(${target} PRIVATE
+                _WIN32_WINNT=0x0A00
+                WINVER=0x0A00
+                NTDDI_VERSION=0x0A000000
+                POOL_NX_OPTIN=1
+                _AMD64_
+                _WIN64
+            )
+            if(MSVC)
+                target_compile_options(${target} PRIVATE /W4 /utf-8 /GS- /kernel)
+                target_link_options(${target} PRIVATE /DRIVER /ENTRY:DriverEntry /SUBSYSTEM:NATIVE
+                    /NODEFAULTLIB /INTEGRITYCHECK /MANIFEST:NO)
+            endif()
+
+            if(EXISTS "${SN_WDK_LIB_DIR}/ntoskrnl.lib")
+                target_link_directories(${target} PRIVATE "${SN_WDK_LIB_DIR}")
+                target_link_libraries(${target} PRIVATE ntoskrnl.lib BufferOverflowK.lib ${ARG_EXTRA_LIBS})
+            else()
+                message(STATUS "${target}: 未找到 ${SN_WDK_LIB_DIR}/ntoskrnl.lib")
+            endif()
+
+            set_target_properties(${target} PROPERTIES
+                OUTPUT_NAME "${target}"
+                PREFIX ""
+                SUFFIX ".sys"
+                OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/kernel"
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/kernel"
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/kernel"
+                LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/kernel"
+            )
+
+            # 驱动需要可写句柄才能部署；同时复制到程序目录旁的 kernel\ 子目录
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SudoNative>/kernel"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${target}>"
+                        "$<TARGET_FILE_DIR:SudoNative>/kernel/${target}.sys"
+                COMMENT "复制 ${target}.sys 到程序目录 kernel\\ 子目录"
+            )
+        endfunction()
+
+        sn_add_kernel_driver(SudoNativeCore
+            SOURCES
+                Driver/SudoNativeCore/SudoNativeCore.c
+                Driver/SudoNativeCore/Public.h
+                Driver/Common/SnCommon.h
+        )
+        message(STATUS "SudoNativeCore: 链接内核库 ${SN_WDK_LIB_DIR}")
+
+        # 稳定性测试驱动：纯内核池 + 自旋锁压力，不需要额外内核库
+        sn_add_kernel_driver(SnStable
+            SOURCES
+                Driver/SnStable/SnStable.c
+                Driver/SnStable/SnStablePublic.h
+                Driver/Common/SnCommon.h
+        )
+
+        # 流量改写（WFP 规则阻断）与流级抓包：需要 WFP 内核客户端库
+        if(EXISTS "${SN_WDK_LIB_DIR}/fwpkclnt.lib")
+            sn_add_kernel_driver(SnFlow
+                SOURCES
+                    Driver/SnFlow/SnFlow.c
+                    Driver/SnFlow/SnFlowPublic.h
+                    Driver/Common/SnCommon.h
+                EXTRA_LIBS fwpkclnt.lib
+            )
+            sn_add_kernel_driver(SnCapture
+                SOURCES
+                    Driver/SnCapture/SnCapture.c
+                    Driver/SnCapture/SnCapturePublic.h
+                    Driver/Common/SnCommon.h
+                EXTRA_LIBS fwpkclnt.lib
+            )
+        else()
+            message(STATUS "SnFlow/SnCapture: 未找到 fwpkclnt.lib，跳过 WFP 驱动构建。")
+        endif()
+    endif()
+endif()

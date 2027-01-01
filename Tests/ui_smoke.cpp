@@ -1,0 +1,315 @@
+// UI 冒烟测试：离屏创建主窗口并把每个页面都切一遍，验证 9 个页面能构造、能绘制、不崩。
+// 用法：SnUiSmoke.exe [-o 输出目录]，默认只打印结果，退出码 = 失败页面数（0 为全部通过）。
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QKeyEvent>
+#include <QListWidget>
+#include <QPixmap>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QStringConverter>
+#include <QTableWidget>
+#include <QTextStream>
+#include <QThread>
+#include <QTreeView>
+#include <QVBoxLayout>
+
+#include "Core/Settings.h"
+#include "Core/Types.h"
+#include "UI/HexEditView.h"
+#include "UI/MainWindow.h"
+#include "UI/MemoryEditorDialog.h"
+#include "UI/ProcessPage.h"
+#include "UI/ToolsPages.h"
+
+int main(int argc, char** argv)
+{
+    // 默认离屏；需要真实字体截图时可外部指定 QT_QPA_PLATFORM=windows
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+
+    QApplication app(argc, argv);
+    Sn::AppSettings::initialize();
+
+    QTextStream out(stdout);
+    out.setEncoding(QStringConverter::Utf8);
+
+    // 只读模式启动：避免测试过程触发内核组件部署等写操作
+    out << "开始构造主窗口…\n";
+    out.flush();
+    Sn::MainWindow window(false);
+    window.resize(1440, 880);
+    window.show();
+    app.processEvents();
+
+    auto* stack = window.findChild<QStackedWidget*>();
+    if (!stack) {
+        out << "FAIL 未找到主页面堆栈\n";
+        return 99;
+    }
+
+    QString outputDir;
+    const QStringList args = app.arguments();
+    const int outIndex = args.indexOf(QStringLiteral("-o"));
+    if (outIndex > 0 && outIndex + 1 < args.size())
+        outputDir = args.at(outIndex + 1);
+
+    int failures = 0;
+    out << "页面总数：" << stack->count() << "\n";
+
+    // 窗口管理页：缩略图默认收起 → 点「缩略图」才展开 → 再点收起；选中窗口不能崩
+    // （旧版在这里把 HBITMAP 当像素指针读，一选中就闪退）
+    QPushButton* thumbToggle = nullptr;
+    if (auto* windowPage = window.findChild<Sn::WindowManagerPage*>()) {
+        QListWidget* thumbs = nullptr;
+        QTableWidget* table = nullptr;
+        for (QListWidget* candidate : windowPage->findChildren<QListWidget*>()) {
+            if (candidate->viewMode() == QListView::IconMode) {
+                thumbs = candidate;
+                break;
+            }
+        }
+        for (QTableWidget* candidate : windowPage->findChildren<QTableWidget*>()) {
+            if (candidate->columnCount() >= 7) {
+                table = candidate;
+                break;
+            }
+        }
+        for (QPushButton* candidate : windowPage->findChildren<QPushButton*>()) {
+            if (candidate->isCheckable() && candidate->text().contains(QStringLiteral("缩略图"))) {
+                thumbToggle = candidate;
+                break;
+            }
+        }
+
+        // 被隐藏的是缩略图条的容器，列表本身没有显式 hide，只能看父容器的隐藏标志
+        QWidget* thumbBar = thumbs ? thumbs->parentWidget() : nullptr;
+        const bool hiddenByDefault = thumbBar && thumbBar->isHidden();
+        out << QStringLiteral("缩略图默认状态：%1；开关按钮：%2\n")
+                   .arg(hiddenByDefault ? QStringLiteral("收起（不挤占列表）") : QStringLiteral("常驻显示"))
+                   .arg(thumbToggle ? thumbToggle->text() : QStringLiteral("缺失"));
+        if (!hiddenByDefault || !thumbToggle) {
+            out << "FAIL 缩略图应默认收起且提供开关按钮\n";
+            ++failures;
+        }
+
+        if (thumbToggle) {
+            thumbToggle->setChecked(true);
+            app.processEvents();
+            // 缩略图是异步逐个抓的（30ms 一格），固定等 2.6 秒让前十几张落地
+            for (int tick = 0; tick < 130; ++tick) {
+                QThread::msleep(20);
+                app.processEvents();
+            }
+            app.processEvents();
+            const bool openOk = thumbs && thumbBar && !thumbBar->isHidden() && thumbs->count() > 0;
+            out << QStringLiteral("缩略图展开：条目=%1 %2\n")
+                       .arg(thumbs ? thumbs->count() : 0)
+                       .arg(openOk ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!openOk)
+                ++failures;
+
+            thumbToggle->setChecked(false);
+            app.processEvents();
+            const bool closedOk = thumbBar && thumbBar->isHidden();
+            out << QStringLiteral("缩略图收起：%1\n").arg(closedOk ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!closedOk)
+                ++failures;
+        }
+
+        if (table && table->rowCount() > 0) {
+            table->setCurrentCell(0, 0);
+            app.processEvents();
+            // 抓一次详情（会走 PrintWindow / StretchBlt），不崩即通过
+            QCoreApplication::processEvents();
+            bool propsFilled = false;
+            for (QTableWidget* candidate : windowPage->findChildren<QTableWidget*>()) {
+                if (candidate->columnCount() == 2 && candidate->rowCount() > 4)
+                    propsFilled = true;
+            }
+            out << QStringLiteral("窗口详情：选中首行后属性表%1\n")
+                       .arg(propsFilled ? QStringLiteral("已填充") : QStringLiteral("为空"));
+            if (!propsFilled) {
+                out << "FAIL 选中窗口后属性未填充\n";
+                ++failures;
+            }
+        }
+    }
+
+    // 进程页注入一组假样本，验证分组树（分类行 + 子行）与图表绘制
+    if (auto* processPage = window.findChild<Sn::ProcessPage*>()) {
+        QVector<Sn::ProcessSample> fake;
+        auto add = [&fake](quint32 pid, const QString& name, bool foreground, bool window,
+                           bool suspended) {
+            Sn::ProcessSample sample;
+            sample.pid = pid;
+            sample.name = name;
+            sample.path = QStringLiteral("C:\\Windows\\%1").arg(name);
+            sample.isForeground = foreground;
+            sample.hasVisibleWindow = window;
+            sample.suspended = suspended;
+            sample.threadStateKnown = true;
+            sample.memoryKnown = true;
+            sample.workingSetBytes = 1024ull * 1024ull * (pid % 97 + 8);
+            sample.cpuKnown = true;
+            sample.cpuPercent = (pid % 7) * 0.4;
+            fake << sample;
+        };
+        add(4, QStringLiteral("System"), false, false, false);
+        add(120, QStringLiteral("SudoNative.exe"), true, true, false);
+        add(240, QStringLiteral("explorer.exe"), false, true, false);
+        add(360, QStringLiteral("chrome.exe"), false, true, false);
+        add(480, QStringLiteral("worker.exe"), false, false, false);
+        add(600, QStringLiteral("paused.exe"), false, false, true);
+        processPage->previewSnapshot(fake);
+        app.processEvents();
+
+        // PID 列是树列，宽度必须容得下缩进 + 6 位数字，否则子行 PID 会被省略
+        if (auto* tree = processPage->findChild<QTreeView*>()) {
+            const int need = tree->fontMetrics().horizontalAdvance(QStringLiteral("123456"))
+                             + tree->indentation() + 16;
+            out << QStringLiteral("PID 列宽=%1 缩进=%2 需要≥%3 %4\n")
+                       .arg(tree->columnWidth(0))
+                       .arg(tree->indentation())
+                       .arg(need)
+                       .arg(tree->columnWidth(0) >= need ? QStringLiteral("OK")
+                                                         : QStringLiteral("FAIL"));
+            if (tree->columnWidth(0) < need)
+                ++failures;
+        }
+    }
+
+    for (int index = 0; index < stack->count(); ++index) {
+        stack->setCurrentIndex(index);
+        app.processEvents();
+        QWidget* page = stack->widget(index);
+        if (!page) {
+            out << QStringLiteral("FAIL %1 页面为空\n").arg(index);
+            ++failures;
+            continue;
+        }
+        const QPixmap shot = page->grab();
+        const bool ok = !shot.isNull() && shot.width() > 200 && shot.height() > 120;
+        out << QStringLiteral("%1 %2 %3x%4 %5\n")
+                   .arg(index)
+                   .arg(QString::fromLatin1(page->metaObject()->className()))
+                   .arg(shot.width())
+                   .arg(shot.height())
+                   .arg(ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+        if (!ok)
+            ++failures;
+        if (!outputDir.isEmpty() && !shot.isNull()) {
+            QDir().mkpath(outputDir);
+            shot.save(QDir(outputDir).filePath(QStringLiteral("page_%1.png").arg(index)));
+
+            // 窗口管理页额外留一张“展开缩略图”的对照图，证明点开才有、且能关掉
+            if (thumbToggle && page->findChild<Sn::WindowManagerPage*>()) {
+                thumbToggle->setChecked(true);
+                for (int tick = 0; tick < 60; ++tick) {
+                    QThread::msleep(20);
+                    app.processEvents();
+                }
+                const QPixmap openShot = page->grab();
+                if (!openShot.isNull())
+                    openShot.save(QDir(outputDir).filePath(QStringLiteral("page_%1_thumbs.png").arg(index)));
+                thumbToggle->setChecked(false);
+                app.processEvents();
+            }
+        }
+    }
+
+    app.processEvents();
+
+    // 内存编辑器的十六进制视图：离屏造一页数据 + 标几个改动，验证“原地编辑 + 黄色标记”的绘制
+    {
+        QWidget host;
+        host.resize(940, 300);
+        auto* layout = new QVBoxLayout(&host);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* hex = new Sn::HexEditView(&host);
+        layout->addWidget(hex);
+
+        QByteArray demo;
+        demo.resize(24 * 16);
+        for (int i = 0; i < demo.size(); ++i)
+            demo[i] = static_cast<char>((i * 37 + 0x30) & 0xFF);
+        const QByteArray peHead = QByteArray::fromHex("4D5A90000300000004000000FFFF0000B800000000000000400000000000000000000000");
+        demo.replace(0, peHead.size(), peHead);
+
+        hex->setData(demo, 0x0000000140001000ULL);
+        hex->markPending(4, 0xCC);
+        hex->markPending(5, 0xCC);
+        hex->markPending(6, 0xCC);
+        hex->markPending(0x25, 0x13);
+
+        // 键盘直接改字节：在 0x1F 处敲 A、B，应得到 0xAB 并自动跳到 0x20
+        hex->selectByte(0x1F);
+        QKeyEvent keyA(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("A"));
+        QKeyEvent keyB(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("B"));
+        QApplication::sendEvent(hex, &keyA);
+        QApplication::sendEvent(hex, &keyB);
+        const auto typed = hex->pendingBytes();
+        bool typedOk = false;
+        for (const auto& entry : typed) {
+            if (entry.first == 0x1F && entry.second == 0xAB)
+                typedOk = true;
+        }
+        out << QStringLiteral("十六进制视图键盘输入 0x1F=0xAB %1 改动总数=%2\n")
+                   .arg(typedOk ? QStringLiteral("OK") : QStringLiteral("FAIL"))
+                   .arg(typed.size());
+        if (!typedOk)
+            ++failures;
+
+        host.show();
+        app.processEvents();
+
+        const QPixmap shot = host.grab();
+        const bool ok = !shot.isNull() && shot.width() > 400 && hex->pendingCount() == 5;
+        out << QStringLiteral("内存编辑器十六进制视图 改动=%1 %2\n")
+                   .arg(hex->pendingCount())
+                   .arg(ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+        if (!ok)
+            ++failures;
+        if (!outputDir.isEmpty() && !shot.isNull()) {
+            QDir().mkpath(outputDir);
+            shot.save(QDir(outputDir).filePath(QStringLiteral("hex_edit.png")));
+        }
+        host.hide();
+    }
+
+    // 整个内存编辑窗口：用自身进程当目标，确认工具栏没有“编辑字节…”、有“保存并重载”
+    {
+        Sn::MemoryEditorDialog dialog(QCoreApplication::applicationPid(), QStringLiteral("SnUiSmoke.exe"),
+                                      true);
+        dialog.resize(1040, 680);
+        dialog.show();
+        app.processEvents();
+
+        QStringList buttonTexts;
+        for (auto* button : dialog.findChildren<QPushButton*>())
+            buttonTexts << button->text();
+        const bool noLegacyEdit = !buttonTexts.contains(QStringLiteral("编辑字节…"));
+        const bool hasApply = buttonTexts.contains(QStringLiteral("保存并重载"));
+        auto* hex = dialog.findChild<Sn::HexEditView*>();
+
+        const QPixmap shot = dialog.grab();
+        const bool ok = !shot.isNull() && noLegacyEdit && hasApply && hex != nullptr
+                        && hex->data().size() > 0;
+        out << QStringLiteral("内存编辑窗口 按钮=[%1] 视图字节=%2 %3\n")
+                   .arg(buttonTexts.join(QStringLiteral("/")))
+                   .arg(hex ? hex->data().size() : 0)
+                   .arg(ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+        if (!ok)
+            ++failures;
+        if (!outputDir.isEmpty() && !shot.isNull()) {
+            QDir().mkpath(outputDir);
+            shot.save(QDir(outputDir).filePath(QStringLiteral("memory_editor.png")));
+        }
+        dialog.hide();
+    }
+
+    out << "结果：" << (failures == 0 ? "全部页面通过" : QStringLiteral("%1 个页面失败").arg(failures)) << "\n";
+    out.flush();
+    return failures;
+}

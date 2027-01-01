@@ -1,0 +1,73 @@
+#pragma once
+
+#include <QString>
+
+namespace Sn {
+
+enum class KernelComponentState {
+    Unavailable = 0,   // 找不到 SudoNativeCore.sys 或环境不允许
+    Installed,          // 服务已注册，未运行
+    Running,            // 驱动已加载，设备可打开
+    Unknown
+};
+
+struct KernelStatus {
+    KernelComponentState state = KernelComponentState::Unavailable;
+    QString detail;
+    QString sysPath;          // 期望的驱动文件路径
+    bool fileExists = false;
+    bool serviceExists = false;
+    bool serviceRunning = false;
+    bool testSigning = false;
+    bool secureBoot = false;
+    bool hvci = false;
+    bool deviceOpen = false;
+};
+
+struct KernelAction {
+    bool ok = false;
+    unsigned long win32Error = 0;
+    long ntstatus = 0;
+    QString message;
+};
+
+// 驱动文件名与设备名（与 Driver/SudoNativeCore 保持一致）
+QString kernelDriverFileName();
+QString kernelServiceName();
+
+KernelStatus queryKernelStatus();
+
+// 注册并启动内核组件（需要管理员、已签名驱动、测试签名或关闭 DSE）
+KernelAction enableKernelComponent();
+// 停止并删除服务
+KernelAction disableKernelComponent();
+
+// 白名单 IOCTL：仅结束指定 PID，不提供任意读写
+KernelAction kernelTerminateProcess(quint32 pid);
+
+// 以内核身份删除文件（内核句柄 + FileDispositionInformationEx / POSIX 语义）。
+// 用途：删运行中的映像（用户态会拿到 STATUS_CANNOT_DELETE / 拒绝访问）。需要内核组件已加载。
+KernelAction deleteFileAtKernel(const QString& path);
+
+// ---------------- 内核身份下的 CPU 时钟控制（行星齿轮变速箱 / 超频写入） ----------------
+struct CpuClockSnapshot {
+    bool ok = false;
+    quint32 processorCount = 0;
+    quint64 perfStatus = 0;       // IA32_PERF_STATUS
+    quint64 perfControl = 0;      // IA32_PERF_CTL
+    quint64 hwpCapabilities = 0;  // IA32_HWP_CAPABILITIES
+    quint64 hwpRequest = 0;       // IA32_HWP_REQUEST
+    quint64 maxNonTurboRatio = 0;
+    QString message;
+};
+
+// 读取当前处理器频率/MSR 快照（需要内核组件已加载）
+CpuClockSnapshot queryCpuClock();
+
+// 写 IA32_PERF_CTL(0x199)：value 直接是 MSR 原值，目标倍频在 bits[15:8]
+KernelAction writePerfControl(quint64 value, quint32 processorNumber = 0xFFFFFFFFu);
+
+// 写 IA32_HWP_REQUEST(0x774)：低字节最小性能、[15:8] 最大性能、[23:16] 期望性能
+KernelAction writeHwpRequest(quint64 value, quint32 processorNumber = 0xFFFFFFFFu);
+
+} // namespace Sn
