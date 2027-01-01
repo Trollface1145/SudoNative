@@ -1,6 +1,7 @@
 // UI 冒烟测试：离屏创建主窗口并把每个页面都切一遍，验证 9 个页面能构造、能绘制、不崩。
 // 用法：SnUiSmoke.exe [-o 输出目录]，默认只打印结果，退出码 = 失败页面数（0 为全部通过）。
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
 #include <QKeyEvent>
@@ -215,6 +216,34 @@ int main(int argc, char** argv)
                     openShot.save(QDir(outputDir).filePath(QStringLiteral("page_%1_thumbs.png").arg(index)));
                 thumbToggle->setChecked(false);
                 app.processEvents();
+
+                // 文件提权页也留一张图：递归开关必须在、且默认不勾
+                if (auto* privilege = page->findChild<Sn::FilePrivilegePage*>()) {
+                    if (auto* tabs = page->findChild<QTabWidget*>()) {
+                        tabs->setCurrentWidget(privilege);
+                        app.processEvents();
+                    }
+                    bool recursiveDefaultOff = false;
+                    bool recursiveCheckboxFound = false;
+                    for (auto* box : privilege->findChildren<QCheckBox*>()) {
+                        if (box->text().contains(QStringLiteral("递归"))) {
+                            recursiveCheckboxFound = true;
+                            recursiveDefaultOff = !box->isChecked();
+                        }
+                    }
+                    out << QStringLiteral("文件提权递归开关：%1，默认%2\n")
+                               .arg(recursiveCheckboxFound ? QStringLiteral("存在") : QStringLiteral("缺失"))
+                               .arg(recursiveDefaultOff ? QStringLiteral("不递归 OK") : QStringLiteral("递归 FAIL"));
+                    if (!recursiveCheckboxFound || !recursiveDefaultOff)
+                        ++failures;
+
+                    const QPixmap shot2 = page->grab();
+                    if (!shot2.isNull())
+                        shot2.save(QDir(outputDir).filePath(QStringLiteral("page_%1_file_privilege.png").arg(index)));
+                    if (auto* tabs = page->findChild<QTabWidget*>())
+                        tabs->setCurrentIndex(0);
+                    app.processEvents();
+                }
             }
         }
     }
