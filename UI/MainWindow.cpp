@@ -52,22 +52,43 @@ namespace Sn {
 
 namespace {
 
-const QStringList kPageTitles = {
-    QStringLiteral("主页"),
-    QStringLiteral("资源"),
-    QStringLiteral("进程"),
-    QStringLiteral("系统调试"),
-    QStringLiteral("编辑器"),
-    QStringLiteral("网络"),
-    QStringLiteral("内存Hook与驱动"),
-    QStringLiteral("小工具"),
-    QStringLiteral("稳定性"),
-    QStringLiteral("影子对比"),
-    QStringLiteral("应用检查器"),
-    QStringLiteral("时间线 / 回放"),
-    QStringLiteral("故障闭环"),
-    QStringLiteral("系统体检"),
-    QStringLiteral("只读规则"),
+// 一级导航（顺序即界面顺序）。分组入口的页面索引是该组首页，成员见 kNavGroups。
+struct NavTopEntry
+{
+    const char* label;
+    int page;
+};
+
+const NavTopEntry kNavTop[] = {
+    { "主页", 0 },
+    { "资源", 1 },
+    { "进程", 2 },
+    { "系统调试", 3 },
+    { "编辑器", 4 },
+    { "网络", 5 },
+    { "内存Hook与驱动", 6 },
+    { "小工具", 7 },
+    { "稳定性", 8 },
+    { "分析", 9 },
+    { "体检", 13 },
+};
+
+// 一级栏放不下的页面挂到二级菜单里：分组首页 = 一级按钮，其余页面 = 二级入口。
+struct NavGroupEntry
+{
+    int page;
+    const char* group;
+    const char* label;
+};
+
+const NavGroupEntry kNavGroups[] = {
+    { 8, "稳定性", "压力源 / 变速箱" },
+    { 12, "稳定性", "故障闭环" },
+    { 9, "分析", "影子对比" },
+    { 10, "分析", "应用检查器" },
+    { 11, "分析", "时间线 / 回放" },
+    { 13, "体检", "系统体检" },
+    { 14, "体检", "只读规则" },
 };
 
 } // namespace
@@ -137,8 +158,11 @@ void MainWindow::buildUi()
     root->setSpacing(0);
 
     m_navBar = new NavBar(central);
-    for (int i = 0; i < kPageTitles.size(); ++i)
-        m_navBar->addNavigationItem(i, kPageTitles.at(i));
+    for (const NavTopEntry& entry : kNavTop)
+        m_navBar->addNavigationItem(entry.page, QString::fromUtf8(entry.label));
+    for (const NavGroupEntry& entry : kNavGroups)
+        m_navBar->addSubNavigationItem(QString::fromUtf8(entry.group), entry.page,
+                                       QString::fromUtf8(entry.label));
     root->addWidget(m_navBar);
 
     buildNavActions();

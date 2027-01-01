@@ -265,8 +265,8 @@ Known limits at this stage:
 ## 11. Differentiation features: stage D (2027-01-01)
 
 Stage D covers D1 fault-injection loop, D2 system check / one-click diagnosis and D3 read-only rules.
-All three pages are wired into the main navigation (indexes 12 / 13 / 14) and run their collection
-work on worker threads.
+All three pages are reachable from the main navigation (故障闭环 hangs under 稳定性, 系统体检 and
+只读规则 under 体检) and run their collection work on worker threads.
 
 | ID | Check | Result | Notes |
 | --- | --- | --- | --- |
@@ -279,7 +279,7 @@ work on worker threads.
 | DD-7 | System check is read-only and exportable | Passed | 10-22 findings on the test machine; HTML / JSON (`"report":"system-check"`) / TXT export; every run ends with "不自动清理、不结束进程、不修改任何配置" |
 | DD-8 | Rules default set and evaluation | Passed | 6 default rules, `rule.orphan-process` and `rule.handle-growth` verified; baseline-dependent rules say `需要基线快照，本次跳过` |
 | DD-9 | Rule hits stay readable in the system check | Passed | Hits are aggregated per rule (one row + first three subjects + total count) so the finding table is not flooded |
-| DD-10 | Navigation with 15 pages | Passed | Last item ends at 1191 px inside a 1501 px window; `window_nav.png` regenerated |
+| DD-10 | Navigation covers 15 pages without squeezing | Passed | Top level reduced to 11 entries, the remaining pages live in a second-level row (稳定性 / 分析 / 体检); top bar needs 1187 px, fits the 1262 px usable width of a 1280 screen and no label is clipped; `window_nav.png` regenerated |
 | DD-11 | Both smoke tests | Passed | `SnSmoke` all green (27 sections), `SnUiSmoke` "all pages passed" including live fault run, system check and rule evaluation (pages 12 / 13 / 14 filled screenshots) |
 
 Known limits at this stage:

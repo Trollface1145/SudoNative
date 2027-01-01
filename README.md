@@ -24,6 +24,13 @@ and performs real actions only after **explicit confirmation**.
 
 ## Pages
 
+Fifteen pages, eleven top-level entries: 主页 / 资源 / 进程 / 系统调试 / 编辑器 / 网络 /
+内存Hook与驱动 / 小工具 / 稳定性 / 分析 / 体检. Three entries are groups — 稳定性 holds
+"压力源 / 变速箱" and "故障闭环", 分析 holds 影子对比 / 应用检查器 / 时间线, 体检 holds
+系统体检 / 只读规则 — their members appear in a second-level row under the navigation bar, which
+only shows while a grouped page is open. Grouped this way the bar needs 1187 px, so it still fits a
+1280-wide screen instead of clipping labels.
+
 ### Home
 
 - A single "machine overview" band on top: CPU / memory / storage occupancy rendered as

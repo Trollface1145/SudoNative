@@ -4,6 +4,8 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
+
+#include <algorithm>
 #include <QFile>
 #include <QKeyEvent>
 #include <QListWidget>
@@ -25,6 +27,7 @@
 #include "Core/Types.h"
 #include "UI/HexEditView.h"
 #include "UI/MainWindow.h"
+#include "UI/NavBar.h"
 #include "UI/MemoryEditorDialog.h"
 #include "UI/InspectorPage.h"
 #include "UI/NmfPage.h"
@@ -78,29 +81,113 @@ int main(int argc, char** argv)
     int failures = 0;
     out << "页面总数：" << stack->count() << "\n";
 
-    // 顶栏导航：条目变多后必须仍然完整可见（不能被右侧状态区挤掉或裁掉）
+    // 顶栏导航：一级栏改成分组后必须仍然完整可见（文字不能被挤压裁掉），
+    // 且每个页面都得有入口（一级按钮或二级菜单）
     {
+        auto* navBar = window.findChild<Sn::NavBar*>();
         int navRight = 0;
         QStringList navTitles;
+        int clipped = 0;
         for (QPushButton* button : window.findChildren<QPushButton*>()) {
             if (!button->property("nav").toBool())
                 continue;
             navTitles << button->text();
             navRight = qMax(navRight, button->mapTo(&window, QPoint(button->width(), 0)).x());
+            if (button->width() + 4 < button->sizeHint().width())
+                ++clipped;
         }
-        out << QStringLiteral("导航项：%1 个 / 最右边界 %2 px / 窗口宽 %3 px：%4\n")
+        QVector<int> mapped;
+        if (navBar)
+            mapped = navBar->mappedPages();
+        std::sort(mapped.begin(), mapped.end());
+        bool coversAll = mapped.size() == stack->count();
+        for (int index = 0; coversAll && index < mapped.size(); ++index)
+            coversAll = mapped.at(index) == index;
+
+        out << QStringLiteral("一级导航：%1 个 / 被裁字 %2 个 / 最右边界 %3 px / 窗口宽 %4 px\n")
                    .arg(navTitles.size())
+                   .arg(clipped)
                    .arg(navRight)
-                   .arg(window.width())
-                   .arg(navRight <= window.width() ? QStringLiteral("OK") : QStringLiteral("溢出"));
-        if (navRight > window.width() || navTitles.size() != stack->count()) {
-            out << "FAIL 导航项数量或宽度异常\n";
+                   .arg(window.width());
+        out << QStringLiteral("导航覆盖页面：%1 个（%2）\n")
+                   .arg(mapped.size())
+                   .arg(coversAll ? QStringLiteral("0..14 全覆盖 OK") : QStringLiteral("有缺页 FAIL"));
+        if (navRight > window.width() || clipped > 0 || navTitles.size() != navBar->topLevelCount()
+            || !coversAll) {
+            out << "FAIL 一级导航溢出 / 字被裁 / 有页面没入口\n";
             ++failures;
         }
-        if (!outputDir.isEmpty()) {
-            const QString shotPath = QDir(outputDir).filePath(QStringLiteral("window_nav.png"));
-            window.grab().save(shotPath);
-            out << QStringLiteral("顶栏截图：%1\n").arg(shotPath);
+
+        // 分组入口：点一级按钮落到组首页，点二级菜单切到组内其它页面
+        if (navBar) {
+            const QStringList groups = { QStringLiteral("分析"), QStringLiteral("体检"),
+                                         QStringLiteral("稳定性") };
+            for (const QString& title : groups) {
+                QPushButton* top = nullptr;
+                for (QPushButton* button : window.findChildren<QPushButton*>()) {
+                    if (button->property("nav").toBool() && button->text() == title)
+                        top = button;
+                }
+                if (!top) {
+                    out << QStringLiteral("FAIL 缺少分组入口：%1\n").arg(title);
+                    ++failures;
+                    continue;
+                }
+                top->click();
+                app.processEvents();
+                const int groupHome = stack->currentIndex();
+                window.grab();
+
+                QPushButton* chip = nullptr;
+                QStringList chips;
+                for (QPushButton* button : window.findChildren<QPushButton*>()) {
+                    if (button->property("subnav").toBool() && button->isVisible()) {
+                        chips << button->text();
+                        chip = button;   // 取最后一个：它一定不是组首页
+                    }
+                }
+                const bool chipOk = chip != nullptr;
+                int chipPage = -1;
+                if (chip) {
+                    chip->click();
+                    app.processEvents();
+                    chipPage = stack->currentIndex();
+                }
+                out << QStringLiteral("分组 %1：首页页面 %2 · 二级=%3 · 点二级后页面 %4 %5\n")
+                           .arg(title)
+                           .arg(groupHome)
+                           .arg(chips.join(QStringLiteral("/")))
+                           .arg(chipPage)
+                           .arg(chipOk && chipPage >= 0 && chipPage != groupHome ? QStringLiteral("OK")
+                                                                               : QStringLiteral("FAIL"));
+                if (!chipOk || chipPage < 0 || chipPage == groupHome)
+                    ++failures;
+            }
+            navBar->setCurrentIndex(0);
+            stack->setCurrentIndex(0);
+            app.processEvents();
+
+            // 小屏（1280×768 常见可用宽约 1262 px）：整条顶栏的 sizeHint 必须放得下，
+            // 否则窗口一旦贴近屏幕宽度，一级栏就会像旧版那样被压到裁字
+            const int barNeeded = navBar->sizeHint().width();
+            out << QStringLiteral("顶栏最小需要宽度：%1 px / 小屏可用 1262 px %2\n")
+                       .arg(barNeeded)
+                       .arg(barNeeded <= 1262 ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (barNeeded > 1262)
+                ++failures;
+
+            if (!outputDir.isEmpty()) {
+                // 顶栏截图保留「分组 + 二级菜单展开」的状态，方便核对样式
+                navBar->setCurrentIndex(10);
+                stack->setCurrentIndex(10);
+                app.processEvents();
+                const QString shotPath = QDir(outputDir).filePath(QStringLiteral("window_nav.png"));
+                window.grab().save(shotPath);
+                out << QStringLiteral("顶栏截图：%1\n").arg(shotPath);
+                navBar->setCurrentIndex(0);
+                stack->setCurrentIndex(0);
+                app.processEvents();
+            }
         }
     }
 

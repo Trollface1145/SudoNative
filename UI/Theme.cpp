@@ -218,6 +218,26 @@ QPushButton[nav="true"]:checked {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #06B6D4);
 }
 
+QPushButton[subnav="true"] {
+    background-color: transparent;
+    border: 1px solid rgba(37, 99, 235, 22%);
+    border-radius: 12px;
+    padding: 3px 12px;
+    color: #475569;
+    font-weight: 500;
+}
+
+QPushButton[subnav="true"]:hover {
+    color: #2563EB;
+    border-color: rgba(37, 99, 235, 55%);
+}
+
+QPushButton[subnav="true"]:checked {
+    color: #FFFFFF;
+    border-color: transparent;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #06B6D4);
+}
+
 QPushButton[accent="true"] {
     color: #FFFFFF;
     border: none;
