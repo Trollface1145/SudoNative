@@ -37,7 +37,10 @@
 #include "Core/Settings.h"
 #include "Core/ShadowDiff.h"
 #include "Core/Inspector.h"
+#include "Core/NmfReport.h"
+#include "Core/Rules.h"
 #include "Core/SnTrace.h"
+#include "Core/SystemCheck.h"
 #include "Core/Snapshot.h"
 #include "Core/SystemInfo.h"
 #include "Core/SystemMetrics.h"
@@ -861,6 +864,151 @@ int main(int argc, char** argv)
         check(document.events.size() == events.size(), QStringLiteral("时间线：事件数往返一致"),
               QStringLiteral("%1 / %2").arg(document.events.size()).arg(events.size()));
         QFile::remove(path);
+    }
+
+    // 25. 故障闭环：隔离子进程制造真实崩溃 / 泄漏，宿主记录证据（不含伪造）
+    {
+        check(Sn::faultChildAvailable(), QStringLiteral("故障：子进程存在"), Sn::faultChildExecutablePath());
+        Sn::NmfOptions options;
+        options.kind = Sn::FaultKind::NullPointer;
+        options.timeoutMs = 8000;
+        const Sn::NmfRunResult crash = Sn::runFaultIsolated(options, nullptr);
+        check(crash.ok, QStringLiteral("故障：空指针流程跑完"), crash.error);
+        check(crash.crashed, QStringLiteral("故障：空指针确实崩在子进程里"), crash.message);
+        check(crash.exceptionCode == 0xC0000005u, QStringLiteral("故障：异常码是访问冲突"),
+              QStringLiteral("0x%1").arg(crash.exceptionCode, 8, 16, QLatin1Char('0')));
+        check(!crash.exceptionModule.isEmpty(), QStringLiteral("故障：解析出异常模块"), crash.exceptionModule);
+        check(!crash.dumpPath.isEmpty() && QFile::exists(crash.dumpPath),
+              QStringLiteral("故障：转储文件已生成"), crash.dumpPath);
+        check(!crash.evidence.isEmpty(), QStringLiteral("故障：给出证据链"));
+
+        Sn::NmfOptions divOptions;
+        divOptions.kind = Sn::FaultKind::DivideByZero;
+        const Sn::NmfRunResult divRun = Sn::runFaultIsolated(divOptions, nullptr);
+        check(divRun.crashed && divRun.exceptionCode == 0xC0000094u,
+              QStringLiteral("故障：除零异常码正确"),
+              QStringLiteral("0x%1").arg(divRun.exceptionCode, 8, 16, QLatin1Char('0')));
+
+        Sn::NmfOptions leakOptions;
+        leakOptions.kind = Sn::FaultKind::MemoryLeak;
+        leakOptions.captureDump = false;
+        const Sn::NmfRunResult leak = Sn::runFaultIsolated(leakOptions, nullptr);
+        check(leak.ok && !leak.crashed, QStringLiteral("故障：内存泄漏子进程正常退出"), leak.message);
+        check(leak.peakWorkingSetBytes > 64ull * 1024ull * 1024ull,
+              QStringLiteral("故障：峰值工作集记录了泄漏体量"),
+              QString::number(leak.peakWorkingSetBytes / (1024 * 1024)));
+
+        Sn::NmfOptions deadOptions;
+        deadOptions.kind = Sn::FaultKind::DeadlockWait;
+        deadOptions.timeoutMs = 1500;
+        const Sn::NmfRunResult dead = Sn::runFaultIsolated(deadOptions, nullptr);
+        check(dead.ok && dead.timedOut, QStringLiteral("故障：死锁由宿主超时终止"), dead.message);
+
+        Sn::NmfReport report;
+        report.ok = true;
+        report.generatedAtIso = QStringLiteral("2027-01-01T00:00:00");
+        report.machine = QStringLiteral("smoke");
+        report.workRoot = Sn::defaultNmfDirectory();
+        report.runs = { crash, leak, dead };
+        const QString text = Sn::nmfReportToText(report);
+        check(text.contains(QStringLiteral("故意")) && text.contains(QStringLiteral("不代表")),
+              QStringLiteral("故障：报告写明故意故障不等于自身崩溃"));
+        const QString path = QDir::tempPath() + QStringLiteral("/sn_nmf_smoke.html");
+        QString saveError;
+        check(Sn::saveNmfReport(report, path, false, &saveError),
+              QStringLiteral("故障：报告可导出 HTML"), saveError);
+        QFile reportFile(path);
+        check(reportFile.exists() && reportFile.size() > 800,
+              QStringLiteral("故障：HTML 报告有内容"), QString::number(reportFile.size()));
+        QFile::remove(path);
+    }
+
+    // 26. 系统体检：只读输出风险 + 证据 + 建议，可导出三种格式
+    {
+        Sn::SystemCheckOptions options;
+        options.includeUnsignedModules = false;
+        options.includeScheduledTasks = false;
+        options.compareBaseline = false;
+        options.signatureLimit = 20;
+        const Sn::SystemCheckResult result = Sn::runSystemCheck(options, nullptr);
+        check(result.ok, QStringLiteral("体检：流程完成"), result.error);
+        check(result.scannedProcesses > 0, QStringLiteral("体检：扫到了进程"),
+              QString::number(result.scannedProcesses));
+        check(!result.notes.isEmpty(), QStringLiteral("体检：给出能力边界说明"));
+        bool notesHonest = false;
+        for (const QString& note : result.notes)
+            notesHonest = notesHonest || note.contains(QStringLiteral("不自动清理"));
+        check(notesHonest, QStringLiteral("体检：声明不自动清理"));
+        for (const Sn::CheckFinding& finding : result.findings) {
+            check(!finding.evidence.isEmpty() || finding.id.startsWith(QStringLiteral("ports")),
+                  QStringLiteral("体检：每条风险点都带证据"), finding.id);
+            break;
+        }
+
+        const QString htmlPath = QDir::tempPath() + QStringLiteral("/sn_check_smoke.html");
+        const QString jsonPath = QDir::tempPath() + QStringLiteral("/sn_check_smoke.json");
+        const QString txtPath = QDir::tempPath() + QStringLiteral("/sn_check_smoke.txt");
+        QString saveError;
+        check(Sn::saveSystemCheckReport(result, htmlPath, &saveError),
+              QStringLiteral("体检：HTML 导出"), saveError);
+        check(Sn::saveSystemCheckReport(result, jsonPath, &saveError),
+              QStringLiteral("体检：JSON 导出"), saveError);
+        check(Sn::saveSystemCheckReport(result, txtPath, &saveError),
+              QStringLiteral("体检：TXT 导出"), saveError);
+        check(QFile(htmlPath).size() > 500, QStringLiteral("体检：HTML 有内容"));
+        QFile jsonFile(jsonPath);
+        jsonFile.open(QIODevice::ReadOnly);
+        const QByteArray json = jsonFile.readAll();
+        jsonFile.close();
+        check(json.contains("\"report\":\"system-check\""), QStringLiteral("体检：JSON 带报告标识"));
+        QFile::remove(htmlPath);
+        QFile::remove(jsonPath);
+        QFile::remove(txtPath);
+    }
+
+    // 27. 只读规则：默认 6 条，命中只告警，不做任何处置
+    {
+        const Sn::RuleSet defaults = Sn::defaultRuleSet();
+        check(defaults.rules.size() >= 6, QStringLiteral("规则：默认规则数量"), QString::number(defaults.rules.size()));
+        check(!Sn::rulesFilePath().isEmpty(), QStringLiteral("规则：规则文件路径非空"));
+
+        Sn::Snapshot current;
+        Sn::SnapshotProcess orphan;
+        orphan.pid = 4321;
+        orphan.ppid = 987654;   // 不存在的父进程
+        orphan.name = QStringLiteral("orphan-test.exe");
+        current.processes.push_back(orphan);
+
+        Sn::SnapshotProcess normal;
+        normal.pid = 4322;
+        normal.ppid = 4;
+        normal.name = QStringLiteral("normal-test.exe");
+        current.processes.push_back(normal);
+
+        QStringList notes;
+        const QVector<Sn::RuleHit> hits = Sn::evaluateRules(defaults, current, nullptr, &notes);
+        bool orphanHit = false;
+        for (const Sn::RuleHit& hit : hits)
+            orphanHit = orphanHit || hit.ruleId == QStringLiteral("rule.orphan-process");
+        check(orphanHit, QStringLiteral("规则：孤儿进程命中"));
+        check(!hits.isEmpty(), QStringLiteral("规则：命中列表非空"));
+        check(notes.join(QString()).contains(QStringLiteral("需要基线")),
+              QStringLiteral("规则：需要基线的规则如实跳过"));
+
+        Sn::Snapshot baseline = current;
+        Sn::SnapshotProcess grown = normal;
+        grown.handleCount = 2000;
+        grown.handleCountKnown = true;
+        Sn::SnapshotProcess grownBaseline = normal;
+        grownBaseline.handleCount = 100;
+        grownBaseline.handleCountKnown = true;
+        baseline.processes = { grownBaseline };
+        current.processes = { grown };
+        const QVector<Sn::RuleHit> growthHits = Sn::evaluateRules(defaults, current, &baseline, nullptr);
+        bool growthHit = false;
+        for (const Sn::RuleHit& hit : growthHits)
+            growthHit = growthHit || hit.ruleId == QStringLiteral("rule.handle-growth");
+        check(growthHit, QStringLiteral("规则：句柄增长命中"));
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

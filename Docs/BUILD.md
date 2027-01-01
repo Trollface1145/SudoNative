@@ -59,7 +59,7 @@ this document is the reference for the Chinese explanation.
 "E:\CMake\bin\cmake.exe" -S D:\SudoNative -B D:\SudoNative\build -G "Visual Studio 17 2022" -A x64 ^
     -DCMAKE_PREFIX_PATH=D:\Qt_Famework\6.8.3\msvc2022_64
 "E:\CMake\bin\cmake.exe" --build D:\SudoNative\build --config Release ^
-    --target SudoNative SnSmoke SnUiSmoke
+    --target SudoNative SnSmoke SnUiSmoke SnFaultChild
 ```
 
 Notes:
@@ -68,6 +68,9 @@ Notes:
   (the file is in use).
 - Adding a new `.cpp` requires re-running the configure step, because the source list lives in
   `CMakeLists.txt`.
+- `SnFaultChild` (`Tools/fault_child.cpp`) is the plain Win32 fault child used by the
+  "Not my fault" page. It lands in `build\bin\Release\SnFaultChild.exe`; without it the fault page
+  disables its run buttons and names this target.
 
 ## CMake presets
 
@@ -106,8 +109,12 @@ build\Release\SnSmoke.exe
 set QT_PLUGIN_PATH=D:\Qt_Famework\6.8.3\msvc2022_64\plugins
 set QT_QPA_PLATFORM=windows
 set PATH=D:\Qt_Famework\6.8.3\msvc2022_64\bin;%PATH%
-build\bin\Release\SnUiSmoke.exe -o build\ui_real
+build\bin\Release\SnUiSmoke.exe -light -o build\ui_real
+build\bin\Release\SnUiSmoke.exe -dark  -o build\ui_dark
 ```
+
+`-light` / `-dark` pick the theme explicitly: the dark switch is stored in the application settings,
+so a `-dark` run would otherwise leak into the next "light" run.
 
 `SnSmoke` covers privilege queries, system information, process sampling, protection rules, tree
 ordering, audit logging, read-only queries (driver / TCP), NTSTATUS text, integrity SID mapping,
@@ -115,10 +122,11 @@ Windows protected directory checks, crosshair window resolution, kernel componen
 sampling (CPU / memory / disk / network), settings paths, debug sessions, kernel module types,
 WMI and ETW.
 
-`SnUiSmoke` walks all nine pages, injects fake process samples to verify the grouping tree, checks
-that the window-page thumbnail strip is collapsed by default and can be opened and closed without a
-crash, and saves `page_0..page_8.png` (plus `page_7_thumbs.png`, `hex_edit.png`, `memory_editor.png`).
-Exit code = number of failed pages (0 = everything passed).
+`SnUiSmoke` walks all 15 pages, injects fake process samples to verify the grouping tree, checks that
+the window-page thumbnail strip is collapsed by default and can be opened and closed without a crash,
+and saves `page_0..page_14.png`. Pages 12 / 13 / 14 are also driven for real: one fault run, one system
+check and one rule evaluation, saved as `page_12_filled.png` / `page_13_filled.png` /
+`page_14_filled.png`. Exit code = number of failed pages (0 = everything passed).
 
 ## Layout
 

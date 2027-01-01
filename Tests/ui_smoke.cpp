@@ -16,6 +16,9 @@
 #include <QThread>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QElapsedTimer>
+
+#include <functional>
 #include <windows.h>
 
 #include "Core/Settings.h"
@@ -24,6 +27,9 @@
 #include "UI/MainWindow.h"
 #include "UI/MemoryEditorDialog.h"
 #include "UI/InspectorPage.h"
+#include "UI/NmfPage.h"
+#include "UI/SystemCheckPage.h"
+#include "UI/RulesPage.h"
 #include "UI/ProcessPage.h"
 #include "UI/SnTracePage.h"
 #include "UI/Theme.h"
@@ -41,8 +47,11 @@ int main(int argc, char** argv)
     const QStringList args = app.arguments();
     // -dark：暗色主题出图，用来核对选中高亮在深色底上到底看不看得清
     // （MainWindow 构造时会按设置重新应用主题，所以必须改设置而不是直接改 Theme 状态）
+    // -light：强制浅色主题出图（暗色开关会被写进设置，跑完 -dark 后会残留）
     if (args.contains(QStringLiteral("-dark")))
         Sn::AppSettings::setDarkMode(true);
+    else if (args.contains(QStringLiteral("-light")))
+        Sn::AppSettings::setDarkMode(false);
 
     QTextStream out(stdout);
     out.setEncoding(QStringConverter::Utf8);
@@ -328,6 +337,114 @@ int main(int argc, char** argv)
     }
 
     app.processEvents();
+
+    // 阶段 D：故障闭环 / 系统体检 / 只读规则 —— 三页都要真跑一遍，表格不能是空的
+    {
+        auto spinUntil = [&](const std::function<bool()>& done, int timeoutMs) {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < timeoutMs) {
+                app.processEvents();
+                if (done())
+                    return true;
+                QThread::msleep(50);
+            }
+            app.processEvents();
+            return done();
+        };
+        auto findButton = [](QWidget* page, const QString& text) -> QPushButton* {
+            for (QPushButton* button : page->findChildren<QPushButton*>()) {
+                if (button->text().contains(text))
+                    return button;
+            }
+            return nullptr;
+        };
+        auto findTable = [](QWidget* page, int columns) -> QTableWidget* {
+            for (QTableWidget* table : page->findChildren<QTableWidget*>()) {
+                if (table->columnCount() == columns)
+                    return table;
+            }
+            return nullptr;
+        };
+
+        if (auto* nmf = window.findChild<Sn::NmfPage*>()) {
+            stack->setCurrentWidget(nmf);
+            app.processEvents();
+            QTableWidget* faultTable = findTable(nmf, 3);
+            QTableWidget* resultTable = findTable(nmf, 8);
+            QPushButton* runButton = findButton(nmf, QStringLiteral("运行选中故障"));
+            out << QStringLiteral("故障闭环：故障类型行数=%1 / 按钮=%2\n")
+                       .arg(faultTable ? faultTable->rowCount() : -1)
+                       .arg(runButton ? runButton->text() : QStringLiteral("缺失"));
+            if (!faultTable || faultTable->rowCount() < 9 || !runButton || !resultTable) {
+                out << "FAIL 故障闭环页结构不完整\n";
+                ++failures;
+            } else {
+                // 只跑空指针一条：立刻崩溃、耗时最短，足以证明闭环能跑通
+                faultTable->selectRow(0);
+                runButton->click();
+                const bool finished = spinUntil([&]() { return !nmf->isRunning() && resultTable->rowCount() > 0; }, 90000);
+                out << QStringLiteral("故障闭环：运行结果行数=%1 %2\n")
+                           .arg(resultTable->rowCount())
+                           .arg(finished ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+                if (!finished)
+                    ++failures;
+                const QPixmap shot = nmf->grab();
+                if (!shot.isNull() && !outputDir.isEmpty())
+                    shot.save(QDir(outputDir).filePath(QStringLiteral("page_12_filled.png")));
+            }
+        }
+
+        if (auto* check = window.findChild<Sn::SystemCheckPage*>()) {
+            stack->setCurrentWidget(check);
+            app.processEvents();
+            QTableWidget* findingTable = findTable(check, 5);
+            QPushButton* startButton = findButton(check, QStringLiteral("开始体检"));
+            if (!findingTable || !startButton) {
+                out << "FAIL 系统体检页结构不完整\n";
+                ++failures;
+            } else {
+                startButton->click();
+                const bool finished = spinUntil([&]() { return !check->isRunning(); }, 180000);
+                out << QStringLiteral("系统体检：风险点行数=%1 %2\n")
+                           .arg(findingTable->rowCount())
+                           .arg(finished ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+                if (!finished)
+                    ++failures;
+                const QPixmap shot = check->grab();
+                if (!shot.isNull() && !outputDir.isEmpty())
+                    shot.save(QDir(outputDir).filePath(QStringLiteral("page_13_filled.png")));
+            }
+        }
+
+        if (auto* rules = window.findChild<Sn::RulesPage*>()) {
+            stack->setCurrentWidget(rules);
+            app.processEvents();
+            QTableWidget* ruleTable = findTable(rules, 5);
+            QTableWidget* hitTable = findTable(rules, 4);
+            QPushButton* evalButton = findButton(rules, QStringLiteral("立即评估"));
+            out << QStringLiteral("只读规则：规则行数=%1 / 命中表=%2\n")
+                       .arg(ruleTable ? ruleTable->rowCount() : -1)
+                       .arg(hitTable ? QStringLiteral("存在") : QStringLiteral("缺失"));
+            if (!ruleTable || ruleTable->rowCount() < 6 || !hitTable || !evalButton) {
+                out << "FAIL 只读规则页结构不完整\n";
+                ++failures;
+            } else {
+                evalButton->click();
+                const bool finished = spinUntil([&]() { return !rules->isRunning(); }, 120000);
+                out << QStringLiteral("只读规则：评估完成=%1\n")
+                           .arg(finished ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+                if (!finished)
+                    ++failures;
+                const QPixmap shot = rules->grab();
+                if (!shot.isNull() && !outputDir.isEmpty())
+                    shot.save(QDir(outputDir).filePath(QStringLiteral("page_14_filled.png")));
+            }
+        }
+
+        stack->setCurrentIndex(0);
+        app.processEvents();
+    }
 
     // 内存编辑器的十六进制视图：离屏造一页数据 + 标几个改动，验证“原地编辑 + 黄色标记”的绘制
     {

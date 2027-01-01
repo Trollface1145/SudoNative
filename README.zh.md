@@ -141,6 +141,38 @@ ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 客户端缓存（`Get-DnsC
   `event` 与 `sample` 行。回放完全不碰目标：缩放（1–30 倍）与位置滑块选一段区间，
   事件表和 CPU / 工作集 / 句柄曲线跟着这段区间走，类型过滤对实时与回放同时生效。
 
+### 故障闭环（Not my fault）
+
+- **九种故意故障**：空指针 / 非法指令、堆溢出、栈溢出、内存泄漏（128 MB 上限）、
+  句柄泄漏（4000 个事件）、线程泄漏（200 个睡眠线程）、死锁等待、除零。每种都在独立的
+  `SnFaultChild.exe` 子进程、独立 `run-<时间戳>-<故障>` 任务目录里执行（默认
+  `%LOCALAPPDATA%\SudoNative\SudoNative\fault-lab`），宿主不向任何其它进程注入、不碰目标内存。
+- **宿主只观测**：子进程退出码、异常码、异常模块 + 偏移（用 Toolhelp 模块快照算）、
+  峰值工作集、峰值句柄与线程数、CPU 时间，以及子进程自己写的 minidump。死锁或卡死的子进程由宿主
+  超时终止（8 秒，死锁 4 秒），记为「超时（已终止）」，不会静默丢掉。
+- **报告**：HTML / JSON / TXT 三种导出，含故障类型、预期现象、退出码与异常码、模块偏移、
+  资源峰值与证据链。每份报告都明文写着「这是故意注入的故障，不代表 SudoNative 自身崩溃」。
+- 缺 `SnFaultChild.exe` 时页面直接禁用运行按钮并写明需要哪个构建目标，绝不伪造结果。
+
+### 系统体检 / 一键诊断
+
+- **只读扫一遍**：启动项、服务（二进制路径、自动启动 + 签名状态，最多 150 个）、驱动签名、
+  计划任务（只读遍历 `%SystemRoot%\System32\Tasks`、从 XML 的 `<Command>` 取路径）、
+  代理与 Hosts、监听端口、用户会话里加载的非系统模块（模块扫描只覆盖前 24 个能打开的进程、
+  最多 60 次签名校验）、异常权限（高完整性或 SYSTEM 进程跑在用户可写目录）、线程 / 句柄异常值、
+  孤儿进程，以及与最近基线快照对比的句柄增长。
+- 每条风险都带级别、类别、证据与建议；报告可导出 HTML / JSON / TXT，并有「脱敏（路径 / 用户名打码）」
+  开关。结尾固定写明：只读体检，不自动清理、不结束进程、不修改任何配置；所有被限流的数量都如实标注。
+
+### 只读规则
+
+- **默认六条规则**：未签名模块外连、句柄持续增长、孤儿进程、监听端口新增、启动项新增、服务新增。
+  每条可启用 / 禁用，阈值规则还能改阈值；规则集保存在
+  `%LOCALAPPDATA%\SudoNative\SudoNative\rules.json`，文件缺失或格式损坏时回退默认并给出说明。
+- **只告警**：评估时采集只读快照，有基线就与最新基线对比，命中记录规则、对象与证据。
+  需要基线的规则在没有基线时明确写「需要基线快照，本次跳过」，绝不编造结果。不结束进程、
+  不删除、不禁用任何东西；系统体检把命中按规则聚合成一行，避免把体检表刷成流水账。
+
 ## 权限与安全
 
 1. manifest 为 `asInvoker`，启动不强制 UAC；普通权限即可查看基础信息。
@@ -161,13 +193,14 @@ ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 客户端缓存（`Get-DnsC
 "E:\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 17 2022" -A x64 ^
     -DCMAKE_PREFIX_PATH=D:\Qt_Famework\6.8.3\msvc2022_64
 :: 构建
-"E:\CMake\bin\cmake.exe" --build build --config Release --target SudoNative SnSmoke SnUiSmoke
+"E:\CMake\bin\cmake.exe" --build build --config Release --target SudoNative SnSmoke SnUiSmoke SnFaultChild
 ```
 
 - 产物：`build\bin\Release\SudoNative.exe`（驱动在 `build\bin\Release\kernel\`）。
 - 要求：Windows 10 1809+ / 11 x64、MSVC 2022、CMake 3.21+、Qt 6.8.3 `msvc2022_64`；
   驱动另需 WDK（未装则跳过驱动构建，主程序照常可用）。
-- 冒烟：`SnSmoke.exe`（核心逻辑）与 `SnUiSmoke.exe -o build\ui_real`（9 个页面逐页渲染 + 截图）。
+- 冒烟：`SnSmoke.exe`（核心逻辑）与 `SnUiSmoke.exe -o build\ui_real -light`（15 个页面逐页渲染，
+  并真跑一次故障闭环 / 系统体检 / 规则评估后截图）。
 - 详细步骤见 [Docs/BUILD.zh.md](Docs/BUILD.zh.md)，验收项见 [Docs/ACCEPTANCE.zh.md](Docs/ACCEPTANCE.zh.md)。
 
 ## 目录

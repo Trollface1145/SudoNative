@@ -67,7 +67,7 @@ ctest --preset x64-release --output-on-failure
 "E:\CMake\bin\cmake.exe" -S D:\SudoNative -B D:\SudoNative\build -G "Visual Studio 17 2022" -A x64 ^
     -DCMAKE_PREFIX_PATH=D:\Qt_Famework\6.8.3\msvc2022_64
 "E:\CMake\bin\cmake.exe" --build D:\SudoNative\build --config Release ^
-    --target SudoNative SnSmoke SnUiSmoke
+    --target SudoNative SnSmoke SnUiSmoke SnFaultChild
 ```
 
 新增 `.cpp` 后必须重跑 configure，因为源文件清单写在 `CMakeLists.txt` 里。
@@ -100,7 +100,8 @@ build\Release\SnSmoke.exe
 :: 界面：逐页渲染并截图
 set QT_PLUGIN_PATH=D:\Qt_Famework\6.8.3\msvc2022_64\plugins
 set QT_QPA_PLATFORM=windows
-build\bin\Release\SnUiSmoke.exe -o build\ui_real
+build\bin\Release\SnUiSmoke.exe -light -o build\ui_real
+build\bin\Release\SnUiSmoke.exe -dark  -o build\ui_dark
 ```
 
 `SnSmoke` 覆盖：权限查询、系统信息、进程采样、保护规则、进程树顺序、审计日志、只读查询
@@ -108,9 +109,13 @@ build\bin\Release\SnUiSmoke.exe -o build\ui_real
 内核组件路径、资源采样（CPU / 内存 / 磁盘 / 网络）、设置文件路径、持续调试会话、
 内核模块与类型、WMI、ETW。
 
-`SnUiSmoke` 逐页渲染 9 个页面，注入假进程样本验证分组树，验证窗口页缩略图「默认收起 → 点开 →
-再收起」且选中窗口不崩，并输出 `page_0..page_8.png`（另有 `page_7_thumbs.png`、`hex_edit.png`、
-`memory_editor.png`）。退出码 = 失败页面数（0 为全部通过）。
+`SnUiSmoke` 逐页渲染 15 个页面，注入假进程样本验证分组树，验证窗口页缩略图「默认收起 → 点开 →
+再收起」且选中窗口不崩，输出 `page_0..page_14.png`。第 12 / 13 / 14 页还会真跑一遍：一次故障注入、
+一次系统体检、一次规则评估，分别存成 `page_12_filled.png` / `page_13_filled.png` /
+`page_14_filled.png`。退出码 = 失败页面数（0 为全部通过）。
+
+`SnFaultChild`（`Tools/fault_child.cpp`）是「故障闭环」用的纯 Win32 子进程，产物在
+`build\bin\Release\SnFaultChild.exe`；缺它时故障页会禁用运行按钮并写明这个目标名。
 
 ## 目录结构
 

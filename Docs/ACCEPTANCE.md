@@ -261,3 +261,32 @@ Known limits at this stage:
   says so.
 - The kernel process enumeration only proves compilation and honest user-mode degradation; loading the
   unsigned driver needs test-signing mode, which is a user-machine action.
+
+## 11. Differentiation features: stage D (2027-01-01)
+
+Stage D covers D1 fault-injection loop, D2 system check / one-click diagnosis and D3 read-only rules.
+All three pages are wired into the main navigation (indexes 12 / 13 / 14) and run their collection
+work on worker threads.
+
+| ID | Check | Result | Notes |
+| --- | --- | --- | --- |
+| DD-1 | Fault child exists and is separable | Passed | `SnFaultChild.exe` is a plain Win32 target (`--target SnFaultChild`); when missing, the page disables the run buttons and names the target |
+| DD-2 | Null pointer and divide-by-zero really crash the child | Passed | Child reports `0xC0000005` / `0xC0000094` itself through a vectored handler; host records exit code, exception code, module + offset |
+| DD-3 | Memory leak is measured, not guessed | Passed | 128 MB child exits normally; host records peak working set > 64 MB from `GetProcessMemoryInfo` |
+| DD-4 | Deadlock is terminated by the host | Passed | 1500 ms timeout in the smoke run, 4000 ms in the UI; result marked `超时（已终止）` |
+| DD-5 | Minidump and evidence chain | Passed | Child writes `fault-child.dmp` via `MiniDumpWriteDump`; report keeps the dump path and evidence list |
+| DD-6 | Report wording is honest | Passed | HTML / JSON / TXT all state the fault was injected on purpose and does not mean SudoNative crashed |
+| DD-7 | System check is read-only and exportable | Passed | 10-22 findings on the test machine; HTML / JSON (`"report":"system-check"`) / TXT export; every run ends with "不自动清理、不结束进程、不修改任何配置" |
+| DD-8 | Rules default set and evaluation | Passed | 6 default rules, `rule.orphan-process` and `rule.handle-growth` verified; baseline-dependent rules say `需要基线快照，本次跳过` |
+| DD-9 | Rule hits stay readable in the system check | Passed | Hits are aggregated per rule (one row + first three subjects + total count) so the finding table is not flooded |
+| DD-10 | Navigation with 15 pages | Passed | Last item ends at 1191 px inside a 1501 px window; `window_nav.png` regenerated |
+| DD-11 | Both smoke tests | Passed | `SnSmoke` all green (27 sections), `SnUiSmoke` "all pages passed" including live fault run, system check and rule evaluation (pages 12 / 13 / 14 filled screenshots) |
+
+Known limits at this stage:
+
+- The fault lab only injects into its own child process inside an isolated run directory; it never
+  attaches to a third-party process. Debugger-attach style injection is deliberately not implemented.
+- System check caps expensive work (150 services, 24 processes / 60 signature checks for module scan,
+  400 scheduled task entries) and prints every cap in the notes.
+- Rules are alert-only by design; there is no auto-remediation path at all.
+

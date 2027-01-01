@@ -37,6 +37,9 @@
 #include "UI/ProcessPage.h"
 #include "UI/ReadOnlyPages.h"
 #include "UI/InspectorPage.h"
+#include "UI/NmfPage.h"
+#include "UI/RulesPage.h"
+#include "UI/SystemCheckPage.h"
 #include "UI/ShadowDiffPage.h"
 #include "UI/SnTracePage.h"
 #include "UI/ResolutionDialog.h"
@@ -62,6 +65,9 @@ const QStringList kPageTitles = {
     QStringLiteral("影子对比"),
     QStringLiteral("应用检查器"),
     QStringLiteral("时间线 / 回放"),
+    QStringLiteral("故障闭环"),
+    QStringLiteral("系统体检"),
+    QStringLiteral("只读规则"),
 };
 
 } // namespace
@@ -151,6 +157,9 @@ void MainWindow::buildUi()
     m_shadowDiffPage = new ShadowDiffPage(m_stack);
     m_inspectorPage = new InspectorPage(m_stack);
     m_snTracePage = new SnTracePage(m_stack);
+    m_nmfPage = new NmfPage(m_stack);
+    m_systemCheckPage = new SystemCheckPage(m_stack);
+    m_rulesPage = new RulesPage(m_stack);
 
     // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
     auto* toolsHost = new QWidget(m_stack);
@@ -178,6 +187,9 @@ void MainWindow::buildUi()
     m_stack->addWidget(m_shadowDiffPage);
     m_stack->addWidget(m_inspectorPage);
     m_stack->addWidget(m_snTracePage);
+    m_stack->addWidget(m_nmfPage);
+    m_stack->addWidget(m_systemCheckPage);
+    m_stack->addWidget(m_rulesPage);
 
     root->addWidget(m_stack, 1);
     setCentralWidget(central);
@@ -253,6 +265,15 @@ void MainWindow::buildUi()
         statusBar()->showMessage(message, 6000);
     });
     connect(m_snTracePage, &SnTracePage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+    connect(m_nmfPage, &NmfPage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+    connect(m_systemCheckPage, &SystemCheckPage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+    connect(m_rulesPage, &RulesPage::userMessage, this, [this](const QString& message) {
         statusBar()->showMessage(message, 6000);
     });
     connect(m_processPage, &ProcessPage::inspectorRequested, this, [this](quint32 pid) {

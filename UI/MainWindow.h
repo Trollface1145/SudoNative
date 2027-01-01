@@ -31,6 +31,9 @@ class CrosshairPicker;
 class ShadowDiffPage;
 class InspectorPage;
 class SnTracePage;
+class NmfPage;
+class SystemCheckPage;
+class RulesPage;
 
 class MainWindow : public QMainWindow
 {
@@ -100,6 +103,9 @@ private:
     ShadowDiffPage* m_shadowDiffPage = nullptr;
     InspectorPage* m_inspectorPage = nullptr;
     SnTracePage* m_snTracePage = nullptr;
+    NmfPage* m_nmfPage = nullptr;
+    SystemCheckPage* m_systemCheckPage = nullptr;
+    RulesPage* m_rulesPage = nullptr;
 
     CrosshairPicker* m_picker = nullptr;
     PickerMode m_pickerMode = PickerMode::Process;

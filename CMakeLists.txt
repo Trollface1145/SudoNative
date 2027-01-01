@@ -99,6 +99,12 @@ set(SN_CORE_SOURCES
     Core/Inspector.cpp
     Core/SnTrace.h
     Core/SnTrace.cpp
+    Core/NmfReport.h
+    Core/NmfReport.cpp
+    Core/SystemCheck.h
+    Core/SystemCheck.cpp
+    Core/Rules.h
+    Core/Rules.cpp
 )
 
 set(SN_UI_SOURCES
@@ -148,6 +154,12 @@ set(SN_UI_SOURCES
     UI/InspectorPage.cpp
     UI/SnTracePage.h
     UI/SnTracePage.cpp
+    UI/NmfPage.h
+    UI/NmfPage.cpp
+    UI/SystemCheckPage.h
+    UI/SystemCheckPage.cpp
+    UI/RulesPage.h
+    UI/RulesPage.cpp
     UI/StartupDialog.h
     UI/StartupDialog.cpp
     UI/SettingsDialog.h
@@ -213,6 +225,27 @@ set_target_properties(SudoNative PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
+# 故障实验室子进程：故意制造崩溃 / 泄漏 / 卡死，由宿主隔离观测
+# ---------------------------------------------------------------------------
+add_executable(SnFaultChild Tools/fault_child.cpp)
+if(MSVC)
+    target_compile_options(SnFaultChild PRIVATE /W4 /permissive- /utf-8)
+endif()
+target_compile_definitions(SnFaultChild PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+    WINVER=0x0A00
+    _WIN32_WINNT=0x0A00
+    NTDDI_VERSION=0x0A000000
+)
+set_target_properties(SnFaultChild PROPERTIES
+    OUTPUT_NAME "SnFaultChild"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ---------------------------------------------------------------------------
 # 冒烟测试（可选）：Tests/smoke.cpp
 # ---------------------------------------------------------------------------
 option(SN_BUILD_TESTS "构建 SudoNative 冒烟测试" ON)
@@ -244,6 +277,9 @@ if(SN_BUILD_TESTS)
         Core/ShadowDiff.cpp
         Core/Inspector.cpp
         Core/SnTrace.cpp
+        Core/NmfReport.cpp
+        Core/SystemCheck.cpp
+        Core/Rules.cpp
         Core/ProcessIntrospect.cpp
         Core/RemoteHook.cpp
         Core/Injection.cpp

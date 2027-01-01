@@ -178,6 +178,50 @@ on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICM
   sliders pick a window, the event table and the CPU / working-set / handle charts follow that window,
   and the kind filter applies to both live and replayed data.
 
+### Not my fault fault lab
+
+- **Nine deliberate faults**: null-pointer / illegal instruction, heap overflow, stack overflow,
+  memory leak (128 MB cap), handle leak (4000 events), thread leak (200 sleeping threads),
+  deadlock wait and divide by zero. Each one runs inside its own `SnFaultChild.exe` child process and
+  its own isolated `run-<timestamp>-<kind>` directory under `SnFaultChild`'s work root
+  (`%LOCALAPPDATA%\SudoNative\SudoNative\fault-lab` by default). The host never injects into any other
+  process and never touches the target's memory.
+- **Host only observes**: child exit code, exception code, exception module + offset (computed from a
+  Toolhelp module snapshot), peak working set, peak handle and thread counts, CPU time and a minidump
+  written by the child itself. A deadlock or a hung child is terminated by the host timeout
+  (8 s, 4 s for deadlock) and reported as `超时（已终止）` instead of being silently dropped.
+- **Report**: HTML / JSON / TXT export with fault kind, expected outcome, exit and exception codes,
+  module offset, resource peaks and the evidence chain. Every report states in plain text that the
+  crash was injected on purpose and does not mean SudoNative itself crashed.
+- If `SnFaultChild.exe` is missing, the page disables the run buttons and says which build target is
+  needed — it never fakes a result.
+
+### System check / one-click diagnosis
+
+- **Read-only sweep**: startup items, services (binary path, auto-start + signature state, first 150
+  services), driver signatures, scheduled tasks (XML `<Command>` targets, read-only walk of
+  `%SystemRoot%\System32\Tasks`), proxy and Hosts entries, listening ports, unsigned / non-system
+  modules loaded in user sessions (module scan bounded to the first 24 openable processes and 60
+  signature checks), abnormal permissions (high-integrity or SYSTEM process running from a
+  user-writable directory), thread / handle outliers, orphan processes and handle growth against the
+  newest baseline snapshot.
+- Every finding carries severity, a category, evidence and an advice line; the report can be exported
+  as HTML / JSON / TXT with an optional path-and-user redaction switch. The run ends with an explicit
+  note: read-only check, nothing is cleaned, no process is killed, no configuration is modified, and
+  every count that was capped says so.
+
+### Read-only rules
+
+- **Six default rules**: unsigned module with outbound connections, sustained handle growth, orphan
+  process, new listening port, new startup item and new service. Each rule can be enabled, disabled
+  and (for the threshold rules) given a threshold; the rule set lives in
+  `%LOCALAPPDATA%\SudoNative\SudoNative\rules.json` and falls back to the defaults when the file is
+  missing or malformed.
+- **Alert only**: evaluation captures a read-only snapshot, compares it with the newest baseline when
+  one exists, and records hits with rule, subject and evidence. Rules that need a baseline say
+  `需要基线快照，本次跳过` instead of inventing a result. Nothing is terminated, removed or disabled;
+  the system check merges the hits as one aggregated row per rule so the finding table stays readable.
+
 ## Privilege and safety
 
 1. The manifest is `asInvoker`; no forced UAC at startup. Basic information is visible without elevation.
@@ -202,14 +246,14 @@ and changing the Windows display mode.
 "E:\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 17 2022" -A x64 ^
     -DCMAKE_PREFIX_PATH=D:\Qt_Famework\6.8.3\msvc2022_64
 :: build
-"E:\CMake\bin\cmake.exe" --build build --config Release --target SudoNative SnSmoke SnUiSmoke
+"E:\CMake\bin\cmake.exe" --build build --config Release --target SudoNative SnSmoke SnUiSmoke SnFaultChild
 ```
 
 - Output: `build\bin\Release\SudoNative.exe` (drivers land in `build\bin\Release\kernel\`).
 - Requirements: Windows 10 1809+ / 11 x64, MSVC 2022, CMake 3.21+, Qt 6.8.3 `msvc2022_64`.
   Drivers additionally need the WDK; without it the driver targets are skipped and the app still builds.
-- Smoke tests: `SnSmoke.exe` (core logic) and `SnUiSmoke.exe -o build\ui_real`
-  (renders all nine pages and saves screenshots).
+- Smoke tests: `SnSmoke.exe` (core logic) and `SnUiSmoke.exe -o build\ui_real -light`
+  (renders all 15 pages, runs one fault / one system check / one rule evaluation and saves screenshots).
 - Details in [BUILD.md](Docs/BUILD.md); acceptance list in [ACCEPTANCE.md](Docs/ACCEPTANCE.md).
 
 ## Layout
