@@ -91,6 +91,10 @@ set(SN_CORE_SOURCES
     Core/RemoteHook.cpp
     Core/DriverHost.h
     Core/DriverHost.cpp
+    Core/Snapshot.h
+    Core/Snapshot.cpp
+    Core/ShadowDiff.h
+    Core/ShadowDiff.cpp
 )
 
 set(SN_UI_SOURCES
@@ -134,6 +138,8 @@ set(SN_UI_SOURCES
     UI/HexEditorPage.cpp
     UI/EditorPage.h
     UI/EditorPage.cpp
+    UI/ShadowDiffPage.h
+    UI/ShadowDiffPage.cpp
     UI/StartupDialog.h
     UI/StartupDialog.cpp
     UI/SettingsDialog.h
@@ -226,6 +232,13 @@ if(SN_BUILD_TESTS)
         Core/NetExtra.cpp
         Core/PacketCapture.cpp
         Core/FlowBlock.cpp
+        Core/Snapshot.cpp
+        Core/ShadowDiff.cpp
+        Core/ProcessIntrospect.cpp
+        Core/RemoteHook.cpp
+        Core/Injection.cpp
+        Core/SignatureCheck.cpp
+        Core/WindowManager.cpp
     )
     target_include_directories(SnSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(SnSmoke PRIVATE
@@ -251,6 +264,7 @@ if(SN_BUILD_TESTS)
         ole32
         oleaut32
         fwpuclnt
+        dwmapi
     )
     if(MSVC)
         target_compile_options(SnSmoke PRIVATE /W4 /permissive- /utf-8 /EHsc)

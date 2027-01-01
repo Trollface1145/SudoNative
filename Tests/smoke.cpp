@@ -35,6 +35,8 @@
 #include "Core/ProcessSampler.h"
 #include "Core/ReadOnlyQueries.h"
 #include "Core/Settings.h"
+#include "Core/ShadowDiff.h"
+#include "Core/Snapshot.h"
 #include "Core/SystemInfo.h"
 #include "Core/SystemMetrics.h"
 #include "Core/Types.h"
@@ -566,6 +568,152 @@ int main(int argc, char** argv)
                 check(connectOnce(), QStringLiteral("阻断：解除后恢复连通"));
             }
         }
+    }
+
+    // 19. 快照：只读采集 + 存取往返 + 拒绝访问不伪造
+    {
+        Sn::SnapshotOptions options;
+        options.includeSignatures = false;   // 冒烟不逐文件验签，保证耗时可控
+        options.includeWindows = false;
+        options.redact = false;
+        QString captureError;
+        const Sn::Snapshot snapshot = Sn::captureSnapshot(options, nullptr, nullptr, &captureError);
+        check(!snapshot.isEmpty(), QStringLiteral("快照：采集到进程"), captureError);
+        check(snapshot.meta.version == Sn::kSnapshotVersion, QStringLiteral("快照：版本号写入"),
+              QString::number(snapshot.meta.version));
+        check(!snapshot.meta.takenAtIso.isEmpty() && !snapshot.meta.machine.isEmpty(),
+              QStringLiteral("快照：元信息完整"));
+
+        int selfIndex = -1;
+        for (int index = 0; index < snapshot.processes.size(); ++index) {
+            if (snapshot.processes.at(index).pid == GetCurrentProcessId()) {
+                selfIndex = index;
+                break;
+            }
+        }
+        check(selfIndex >= 0, QStringLiteral("快照：包含自身进程"));
+        if (selfIndex >= 0) {
+            const Sn::SnapshotProcess self = snapshot.processes.at(selfIndex);
+            check(!self.accessDenied && self.path.contains(QStringLiteral("SnSmoke"), Qt::CaseInsensitive),
+                  QStringLiteral("快照：自身路径可读"), self.path);
+            check(!self.integrity.isEmpty(), QStringLiteral("快照：完整性级别"), self.integrity);
+            check(self.threadCount > 0, QStringLiteral("快照：线程数有效"), QString::number(self.threadCount));
+        }
+
+        int denied = 0;
+        bool deniedFaked = false;
+        for (const Sn::SnapshotProcess& process : snapshot.processes) {
+            if (!process.accessDenied)
+                continue;
+            ++denied;
+            // 拒绝访问的进程：路径必须是「拒绝访问」，句柄数必须标记为未知（或为 0），不得伪造
+            if (process.path != QStringLiteral("拒绝访问"))
+                deniedFaked = true;
+            if (process.handleCountKnown || process.handleCount != 0)
+                deniedFaked = true;
+        }
+        check(denied == snapshot.deniedProcessCount(), QStringLiteral("快照：拒绝访问计数一致"),
+              QStringLiteral("%1 / %2").arg(denied).arg(snapshot.deniedProcessCount()));
+        check(!deniedFaked, QStringLiteral("快照：拒绝访问项不伪造句柄数"));
+
+        const QString path = QDir(QDir::tempPath()).filePath(QStringLiteral("sn_snapshot_smoke.jsonl"));
+        QFile::remove(path);
+        QString saveError;
+        check(Sn::saveSnapshot(snapshot, path, &saveError), QStringLiteral("快照：保存 JSONL"), saveError);
+        QString loadError;
+        Sn::Snapshot reloaded;
+        const bool loaded = Sn::loadSnapshot(path, &reloaded, &loadError);
+        check(loaded && !reloaded.isEmpty(), QStringLiteral("快照：重新载入"), loadError);
+        check(reloaded.processes.size() == snapshot.processes.size(), QStringLiteral("快照：往返进程数一致"),
+              QStringLiteral("%1 → %2").arg(snapshot.processes.size()).arg(reloaded.processes.size()));
+        check(reloaded.meta.takenAtIso == snapshot.meta.takenAtIso, QStringLiteral("快照：往返时间戳一致"));
+
+        // 脱敏：路径保留盘符与文件名，用户名替换
+        const QString masked = Sn::maskPath(QStringLiteral("C:\\Windows\\System32\\svchost.exe"));
+        check(!masked.contains(QStringLiteral("Windows")), QStringLiteral("快照：脱敏隐藏中间目录"), masked);
+
+        QFile::remove(path);
+    }
+
+    // 20. 影子对比：自比无差异；人为改动能测出三类变化
+    {
+        Sn::SnapshotOptions options;
+        options.includeSignatures = false;
+        options.includeWindows = false;
+        QString captureError;
+        const Sn::Snapshot current = Sn::captureSnapshot(options, nullptr, nullptr, &captureError);
+        check(!current.isEmpty(), QStringLiteral("对比：采集当前快照"), captureError);
+
+        Sn::DiffOptions diffOptions;
+        const QVector<Sn::DiffEntry> same = Sn::diffSnapshots(current, current, diffOptions);
+        for (int index = 0; index < qMin(8, same.size()); ++index) {
+            const Sn::DiffEntry& entry = same.at(index);
+            info(QStringLiteral("自比差异样例：%1 / %2 / %3 / [%4] → [%5]")
+                     .arg(entry.group, Sn::diffKindText(entry.kind), entry.name, entry.baselineText,
+                          entry.currentText));
+        }
+        check(same.isEmpty(), QStringLiteral("对比：自身对比无差异"), QStringLiteral("%1 条").arg(same.size()));
+
+        Sn::Snapshot baseline = current;
+        if (!baseline.processes.isEmpty()) {
+            // 新增：一个基线里不存在的进程
+            Sn::SnapshotProcess ghost;
+            ghost.pid = 99999;
+            ghost.name = QStringLiteral("sn_ghost_test.exe");
+            ghost.path = QStringLiteral("Z:\\ghost\\sn_ghost_test.exe");
+            baseline.processes.append(ghost);
+
+            // 属性变化：改自身进程的用户名（key = 名称+路径 不变，仍然配对得上）
+            bool changedSeeded = false;
+            for (Sn::SnapshotProcess& process : baseline.processes) {
+                if (process.pid != GetCurrentProcessId())
+                    continue;
+                process.user = QStringLiteral("SMOKE\\attribute-changed");
+                changedSeeded = true;
+                break;
+            }
+            check(changedSeeded, QStringLiteral("对比：构造属性变化样本"));
+
+            // 消失：从基线里删掉一个非自身的普通进程
+            for (int index = 0; index < baseline.processes.size(); ++index) {
+                if (baseline.processes.at(index).pid == GetCurrentProcessId())
+                    continue;
+                baseline.processes.removeAt(index);
+                break;
+            }
+
+            const QVector<Sn::DiffEntry> entries = Sn::diffSnapshots(baseline, current, diffOptions);
+            int added = 0, removed = 0, changed = 0;
+            for (const Sn::DiffEntry& entry : entries) {
+                switch (entry.kind) {
+                case Sn::DiffKind::Added: ++added; break;
+                case Sn::DiffKind::Removed: ++removed; break;
+                case Sn::DiffKind::Changed: ++changed; break;
+                default: break;
+                }
+            }
+            check(added >= 1, QStringLiteral("对比：测出新增进程"), QString::number(added));
+            check(removed >= 1, QStringLiteral("对比：测出消失进程"), QString::number(removed));
+            check(changed >= 1, QStringLiteral("对比：测出属性变化"), QString::number(changed));
+        }
+
+        // 内核视图：驱动不可用时必须明确说明，并禁止伪造进程结果
+        const Sn::KernelView view = Sn::queryKernelView();
+        const Sn::KernelStatus status = Sn::queryKernelStatus();
+        if (status.deviceOpen) {
+            info(QStringLiteral("内核视图：设备已打开，模块 %1 个").arg(view.modules.size()));
+            check(view.processViewAvailable || !view.processViewReason.isEmpty(),
+                  QStringLiteral("对比：内核不可用时必须给出原因"), view.processViewReason);
+        } else {
+            check(!view.processViewAvailable, QStringLiteral("对比：驱动未就绪时不给内核进程视图"));
+            check(!view.processViewReason.isEmpty(), QStringLiteral("对比：给出不可用原因"), view.processViewReason);
+            check(view.processViewReason.contains(QStringLiteral("不可用"))
+                      || view.processViewReason.contains(QStringLiteral("未打开")),
+                  QStringLiteral("对比：原因文字明确"), view.processViewReason);
+        }
+        check(view.moduleViewAvailable == !view.modules.isEmpty(),
+              QStringLiteral("对比：内核模块表与实际数据一致"),
+              QStringLiteral("%1 / %2").arg(view.moduleViewAvailable).arg(view.modules.size()));
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

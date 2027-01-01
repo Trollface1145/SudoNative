@@ -28,6 +28,7 @@ class StabilityPage;
 class MemoryEditorDialog;
 class ProcessSampler;
 class CrosshairPicker;
+class ShadowDiffPage;
 
 class MainWindow : public QMainWindow
 {
@@ -90,6 +91,7 @@ private:
     NetworkPage* m_networkPage = nullptr;
     HookDriverPage* m_hookDriverPage = nullptr;
     EditorPage* m_editorPage = nullptr;
+    ShadowDiffPage* m_shadowDiffPage = nullptr;
 
     CrosshairPicker* m_picker = nullptr;
 

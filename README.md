@@ -129,6 +129,25 @@ on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICM
   channel of `SudoNativeCore.sys` to raise or lower the system clock as kernel identity; a warning
   confirmation precedes every write, and defaults can be restored at any time.
 
+### Shadow Diff (snapshot + kernel view)
+
+- **Baseline / current snapshot**: a read-only capture of processes (PID, PPID, path, command line,
+  user, integrity, protection, thread/handle counts, module count, signature), kernel modules,
+  services, startup items, TCP endpoints and top-level windows. Saved as versioned JSONL
+  (`meta` first line) under `%LOCALAPPDATA%\SudoNative\snapshots`; a redaction switch masks paths,
+  user names and window titles before they ever hit disk.
+- **Honesty rule**: anything that cannot be opened is marked `拒绝访问` (access denied) with
+  `handleCountKnown = false` — no fake zeros, no invented data.
+- **Shadow diff**: compare current vs baseline for processes (paired by name + path, so PID churn is not
+  a "change"; multi-instance names such as `svchost.exe` compare their attribute distribution), services,
+  startup items, listening ports and drivers. Every row shows baseline value, current value and an
+  evidence path. Differences are coloured by kind and are explicitly labelled "a difference is not
+  malware"; double-click a row to jump to that PID in the process table.
+- **Kernel view**: the right pane only shows what the driver really returns. `SudoNativeCore.sys`
+  exposes a whitelisted IOCTL set (kill process / MSR / kernel file delete) and has **no** kernel
+  process-enumeration IOCTL, so the kernel process pane stays disabled with an explicit reason instead
+  of echoing user-mode data. Kernel module listing comes from `EnumDeviceDrivers` (real data).
+
 ## Privilege and safety
 
 1. The manifest is `asInvoker`; no forced UAC at startup. Basic information is visible without elevation.
@@ -193,3 +212,4 @@ res/         manifest, icon (icon.ico), version resources
 | 0.2.0-alpha | Staged user-mode danger capabilities; Ring 0 terminate as an optional kernel component |
 | 0.2.1-alpha | Startup wizard, dark theme, resource sub-pages, hex editor, memory editing |
 | 0.3.1-Assessment | ARK work: collapsible process tree, window manager, registry, file privileges, real debug sessions, kernel modules / WMI / ETW, overview line charts |
+| 0.3.1-Assessment (stage A/B) | Snapshot data model + Shadow Diff page: read-only baseline capture saved as versioned JSONL, current-vs-baseline diff for processes / services / startup / listeners / drivers, honest kernel view (no fabricated kernel data) |

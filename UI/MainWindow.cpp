@@ -36,6 +36,7 @@
 #include "UI/NavBar.h"
 #include "UI/ProcessPage.h"
 #include "UI/ReadOnlyPages.h"
+#include "UI/ShadowDiffPage.h"
 #include "UI/ResolutionDialog.h"
 #include "UI/ResourcePage.h"
 #include "UI/SettingsDialog.h"
@@ -56,6 +57,7 @@ const QStringList kPageTitles = {
     QStringLiteral("内存Hook与驱动"),
     QStringLiteral("小工具"),
     QStringLiteral("稳定性"),
+    QStringLiteral("影子对比"),
 };
 
 } // namespace
@@ -142,6 +144,7 @@ void MainWindow::buildUi()
     m_networkPage = new NetworkPage(m_stack);
     m_hookDriverPage = new HookDriverPage(m_stack);
     m_experimentalPage = new StabilityPage(m_stack);
+    m_shadowDiffPage = new ShadowDiffPage(m_stack);
 
     // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
     auto* toolsHost = new QWidget(m_stack);
@@ -166,6 +169,7 @@ void MainWindow::buildUi()
     m_stack->addWidget(m_hookDriverPage);
     m_stack->addWidget(toolsHost);
     m_stack->addWidget(m_experimentalPage);
+    m_stack->addWidget(m_shadowDiffPage);
 
     root->addWidget(m_stack, 1);
     setCentralWidget(central);
@@ -186,6 +190,8 @@ void MainWindow::buildUi()
         m_stack->setCurrentIndex(index);
         if (index == 6)
             m_hookDriverPage->refreshKernelStatus();
+        if (index == 9)
+            m_shadowDiffPage->refreshKernelView();
     });
 
     connect(m_homePage, &HomePage::elevateRequested, this, &MainWindow::handleElevateRequest);
@@ -207,6 +213,16 @@ void MainWindow::buildUi()
     });
 
     connect(m_processPage, &ProcessPage::crosshairRequested, this, &MainWindow::startCrosshair);
+
+    // 影子对比：双击差异行跳到进程表里选中该 PID（只跳转，不执行任何操作）
+    connect(m_shadowDiffPage, &ShadowDiffPage::jumpToProcess, this, [this](quint32 pid) {
+        m_stack->setCurrentIndex(2);
+        m_navBar->setCurrentIndex(2);
+        m_processPage->selectPid(pid);
+    });
+    connect(m_shadowDiffPage, &ShadowDiffPage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
 
     m_navBar->setCurrentIndex(0);
 }

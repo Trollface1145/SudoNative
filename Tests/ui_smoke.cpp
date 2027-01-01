@@ -65,6 +65,32 @@ int main(int argc, char** argv)
     int failures = 0;
     out << "页面总数：" << stack->count() << "\n";
 
+    // 顶栏导航：条目变多后必须仍然完整可见（不能被右侧状态区挤掉或裁掉）
+    {
+        int navRight = 0;
+        QStringList navTitles;
+        for (QPushButton* button : window.findChildren<QPushButton*>()) {
+            if (!button->property("nav").toBool())
+                continue;
+            navTitles << button->text();
+            navRight = qMax(navRight, button->mapTo(&window, QPoint(button->width(), 0)).x());
+        }
+        out << QStringLiteral("导航项：%1 个 / 最右边界 %2 px / 窗口宽 %3 px：%4\n")
+                   .arg(navTitles.size())
+                   .arg(navRight)
+                   .arg(window.width())
+                   .arg(navRight <= window.width() ? QStringLiteral("OK") : QStringLiteral("溢出"));
+        if (navRight > window.width() || navTitles.size() != stack->count()) {
+            out << "FAIL 导航项数量或宽度异常\n";
+            ++failures;
+        }
+        if (!outputDir.isEmpty()) {
+            const QString shotPath = QDir(outputDir).filePath(QStringLiteral("window_nav.png"));
+            window.grab().save(shotPath);
+            out << QStringLiteral("顶栏截图：%1\n").arg(shotPath);
+        }
+    }
+
     // 窗口管理页：缩略图默认收起 → 点「缩略图」才展开 → 再点收起；选中窗口不能崩
     // （旧版在这里把 HBITMAP 当像素指针读，一选中就闪退）
     QPushButton* thumbToggle = nullptr;
