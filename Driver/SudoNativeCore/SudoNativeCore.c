@@ -107,6 +107,7 @@ static const char* g_BlockedNames[] = {
 #ifndef SN_PS_HELPERS_DECLARED
 PCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
 BOOLEAN NTAPI PsIsProtectedProcess(PEPROCESS Process);
+BOOLEAN NTAPI PsIsProtectedProcessLight(PEPROCESS Process);
 #define SN_PS_HELPERS_DECLARED 1
 #endif
 
@@ -274,6 +275,202 @@ static NTSTATUS SnDeleteFileByPath(PWCHAR pathBuffer, ULONG pathBytes, PULONG de
     return status;
 }
 
+// ---------------- 内核进程枚举（只读） ----------------
+//
+// 用 MmGetSystemRoutineAddress 解析 NtQuerySystemInformation（WDK 头文件不声明它，
+// 这是 WDK 文档推荐的动态解析方式），拿 SystemProcessInformation(5) 的全量进程快照。
+// 结构体前缀布局从 Vista 到 Win11 稳定；仍做一次合理性校验，布局对不上时返回错误而
+// 不是把垃圾数据交给用户态。
+
+typedef NTSTATUS(NTAPI* SN_QUERY_SYSTEM_INFORMATION)(ULONG, PVOID, ULONG, PULONG);
+
+#define SN_SYSTEM_PROCESS_INFORMATION 5
+#define SN_ENUM_MAX_SANE_PROCESSES 20000
+#define SN_ENUM_MAX_SANE_THREADS 8192
+
+typedef struct _SN_PROCESS_INFO_FIELDS {
+    ULONG NextEntryOffset;
+    ULONG NumberOfThreads;
+    LARGE_INTEGER WorkingSetPrivateSize;
+    ULONG HardFaultCount;
+    ULONG NumberOfThreadsHighWatermark;
+    ULONGLONG CycleTime;
+    LARGE_INTEGER CreateTime;
+    LARGE_INTEGER UserTime;
+    LARGE_INTEGER KernelTime;
+    UNICODE_STRING ImageName;
+    KPRIORITY BasePriority;
+    HANDLE UniqueProcessId;
+    HANDLE InheritedFromUniqueProcessId;
+    ULONG HandleCount;
+    ULONG SessionId;
+} SN_PROCESS_INFO_FIELDS, *PSN_PROCESS_INFO_FIELDS;
+
+static SN_QUERY_SYSTEM_INFORMATION SnResolveQuerySystemInformation(void)
+{
+    static SN_QUERY_SYSTEM_INFORMATION query = NULL;
+    if (query != NULL)
+        return query;
+    {
+        UNICODE_STRING name;
+        RtlInitUnicodeString(&name, L"NtQuerySystemInformation");
+        query = (SN_QUERY_SYSTEM_INFORMATION)MmGetSystemRoutineAddress(&name);
+    }
+    return query;
+}
+
+static NTSTATUS SnCollectProcessList(PVOID* bufferOut, PULONG sizeOut)
+{
+    SN_QUERY_SYSTEM_INFORMATION query = SnResolveQuerySystemInformation();
+    ULONG size = 256 * 1024;
+    int attempt;
+
+    if (query == NULL)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    for (attempt = 0; attempt < 5; ++attempt) {
+        PVOID buffer = ExAllocatePoolWithTag(NonPagedPoolNx, size, SN_POOL_TAG);
+        ULONG needed = 0;
+        NTSTATUS status;
+
+        if (buffer == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        status = query(SN_SYSTEM_PROCESS_INFORMATION, buffer, size, &needed);
+        if (status == STATUS_INFO_LENGTH_MISMATCH || status == STATUS_BUFFER_TOO_SMALL) {
+            ExFreePoolWithTag(buffer, SN_POOL_TAG);
+            size = (needed > size) ? needed + 64 * 1024 : size * 2;
+            continue;
+        }
+        if (!NT_SUCCESS(status)) {
+            ExFreePoolWithTag(buffer, SN_POOL_TAG);
+            return status;
+        }
+
+        *bufferOut = buffer;
+        *sizeOut = size;
+        return STATUS_SUCCESS;
+    }
+    return STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static BOOLEAN SnProcessEntrySane(PSN_PROCESS_INFO_FIELDS entry, PUCHAR bufferStart, PUCHAR bufferEnd)
+{
+    PUCHAR self = (PUCHAR)entry;
+
+    if (self < bufferStart || self + sizeof(SN_PROCESS_INFO_FIELDS) > bufferEnd)
+        return FALSE;
+    if (entry->NumberOfThreads > SN_ENUM_MAX_SANE_THREADS)
+        return FALSE;
+    if (entry->ImageName.Length > 520 || (entry->ImageName.Length % sizeof(WCHAR)) != 0)
+        return FALSE;
+    if ((ULONG_PTR)entry->UniqueProcessId > SN_ENUM_MAX_SANE_PROCESSES)
+        return FALSE;
+    if (entry->NextEntryOffset != 0 && entry->NextEntryOffset < sizeof(SN_PROCESS_INFO_FIELDS))
+        return FALSE;
+    return TRUE;
+}
+
+// 分页枚举：startIndex 起最多 maxEntries 条，写入 response->Entries
+static NTSTATUS SnEnumProcesses(ULONG startIndex, ULONG maxEntries, PSN_ENUM_PROCESS_RESPONSE response)
+{
+    PVOID buffer = NULL;
+    ULONG size = 0;
+    PUCHAR start;
+    PUCHAR end;
+    PUCHAR cursor;
+    ULONG index = 0;
+    ULONG written = 0;
+    ULONG total = 0;
+    BOOLEAN sane = TRUE;
+    NTSTATUS status;
+
+    response->Returned = 0;
+    response->Total = 0;
+    response->Reserved = 0;
+
+    status = SnCollectProcessList(&buffer, &size);
+    if (!NT_SUCCESS(status))
+        return status;
+
+    start = (PUCHAR)buffer;
+    end = start + size;
+
+    // 第一遍：统计总数并校验布局
+    cursor = start;
+    for (;;) {
+        PSN_PROCESS_INFO_FIELDS entry = (PSN_PROCESS_INFO_FIELDS)cursor;
+
+        if (!SnProcessEntrySane(entry, start, end)) {
+            sane = FALSE;
+            break;
+        }
+        ++total;
+        if (entry->NextEntryOffset == 0)
+            break;
+        cursor += entry->NextEntryOffset;
+    }
+
+    if (!sane) {
+        ExFreePoolWithTag(buffer, SN_POOL_TAG);
+        return STATUS_INTERNAL_ERROR;
+    }
+
+    response->Total = total;
+
+    // 第二遍：按分页拷贝需要的区间
+    cursor = start;
+    for (;;) {
+        PSN_PROCESS_INFO_FIELDS entry = (PSN_PROCESS_INFO_FIELDS)cursor;
+
+        if (index >= startIndex && written < maxEntries) {
+            PSN_PROCESS_ENTRY out = &response->Entries[written];
+            ULONG nameChars = entry->ImageName.Length / sizeof(WCHAR);
+            ULONG i;
+
+            if (nameChars > RTL_NUMBER_OF(out->ImageName) - 1)
+                nameChars = RTL_NUMBER_OF(out->ImageName) - 1;
+
+            RtlZeroMemory(out, sizeof(*out));
+            out->Pid = (ULONG)(ULONG_PTR)entry->UniqueProcessId;
+            out->ParentPid = (ULONG)(ULONG_PTR)entry->InheritedFromUniqueProcessId;
+            out->ThreadCount = entry->NumberOfThreads;
+            out->HandleCount = entry->HandleCount;
+            out->SessionId = entry->SessionId;
+            out->CreateTimeQuad = entry->CreateTime.QuadPart;
+
+            if (nameChars > 0 && entry->ImageName.Buffer != NULL
+                && (PUCHAR)entry->ImageName.Buffer >= start && (PUCHAR)entry->ImageName.Buffer < end) {
+                for (i = 0; i < nameChars; ++i)
+                    out->ImageName[i] = entry->ImageName.Buffer[i];
+            }
+
+            // 保护标记需要 EPROCESS，按 PID 查一次（只读，查不到就当没有标记）
+            if (out->Pid > 4) {
+                PEPROCESS process = NULL;
+                if (NT_SUCCESS(PsLookupProcessByProcessId((HANDLE)(ULONG_PTR)out->Pid, &process))) {
+                    if (PsIsProtectedProcess(process))
+                        out->Flags |= SN_PROCESS_FLAG_PROTECTED;
+                    if (PsIsProtectedProcessLight(process))
+                        out->Flags |= SN_PROCESS_FLAG_PROTECTED_LIGHT;
+                    ObDereferenceObject(process);
+                }
+            }
+
+            ++written;
+        }
+
+        ++index;
+        if (entry->NextEntryOffset == 0)
+            break;
+        cursor += entry->NextEntryOffset;
+    }
+
+    ExFreePoolWithTag(buffer, SN_POOL_TAG);
+    response->Returned = written;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS SnDispatchCreateClose(PDEVICE_OBJECT deviceObject, PIRP irp)
 {
     UNREFERENCED_PARAMETER(deviceObject);
@@ -301,7 +498,7 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
         response->AbiVersion = SN_KERNEL_ABI_VERSION;
-        response->Capabilities = SN_CAP_TERMINATE | SN_CAP_MSR | SN_CAP_FILE_DELETE;
+        response->Capabilities = SN_CAP_TERMINATE | SN_CAP_MSR | SN_CAP_FILE_DELETE | SN_CAP_ENUM_PROCESS;
         response->Reserved[0] = 0;
         response->Reserved[1] = 0;
         outputLength = sizeof(SN_INFO_RESPONSE);
@@ -439,6 +636,47 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
         response->TerminatedPid = terminated;
         response->Reserved = 0;
         outputLength = sizeof(SN_TERMINATE_RESPONSE);
+        break;
+    }
+
+    case IOCTL_SN_ENUM_PROCESS: {
+        PSN_ENUM_PROCESS_REQUEST request = (PSN_ENUM_PROCESS_REQUEST)irp->AssociatedIrp.SystemBuffer;
+        PSN_ENUM_PROCESS_RESPONSE response = (PSN_ENUM_PROCESS_RESPONSE)irp->AssociatedIrp.SystemBuffer;
+        ULONG available = stack->Parameters.DeviceIoControl.OutputBufferLength;
+        const ULONG headerSize = FIELD_OFFSET(SN_ENUM_PROCESS_RESPONSE, Entries);
+        ULONG capacity;
+        ULONG startIndex;
+        ULONG maxEntries;
+
+        if (stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(SN_ENUM_PROCESS_REQUEST)
+            || available < headerSize + sizeof(SN_PROCESS_ENTRY)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        // METHOD_BUFFERED 下输入输出共用同一块缓冲，先把请求参数取出来再写响应
+        startIndex = request->StartIndex;
+        maxEntries = request->MaxEntries;
+        capacity = (available - headerSize) / sizeof(SN_PROCESS_ENTRY);
+        if (maxEntries == 0 || maxEntries > capacity)
+            maxEntries = capacity;
+
+        status = SnEnumProcesses(startIndex, maxEntries, response);
+        if (!NT_SUCCESS(status)) {
+            // 枚举失败时也把 NTSTATUS 交回用户态，避免只剩一个 GetLastError
+            response->Status = status;
+            response->Total = 0;
+            response->Returned = 0;
+            response->Reserved = 0;
+            outputLength = headerSize;
+            status = STATUS_SUCCESS;
+            break;
+        }
+
+        response->Status = STATUS_SUCCESS;
+        response->Reserved = 0;
+        outputLength = headerSize + response->Returned * sizeof(SN_PROCESS_ENTRY);
+        status = STATUS_SUCCESS;
         break;
     }
 

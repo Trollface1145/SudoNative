@@ -402,7 +402,28 @@ KernelView queryKernelView()
     }
     view.moduleViewAvailable = !view.modules.isEmpty();
 
-    if (status.state == KernelComponentState::Unavailable) {
+    // 内核进程视图：只有驱动真的返回了数据才算可用
+    const KernelProcessList kernelList = kernelEnumerateProcesses();
+    view.kernelProcessTotal = kernelList.total;
+    if (kernelList.ok && !kernelList.processes.isEmpty()) {
+        for (const KernelProcessEntry& process : kernelList.processes) {
+            KernelProcessViewEntry entry;
+            entry.pid = process.pid;
+            entry.parentPid = process.parentPid;
+            entry.threadCount = process.threadCount;
+            entry.handleCount = process.handleCount;
+            entry.sessionId = process.sessionId;
+            entry.protectedProcess = (process.flags & 0x1u) != 0;
+            entry.protectedLight = (process.flags & 0x2u) != 0;
+            entry.createTimeQuad = process.createTimeQuad;
+            entry.imageName = process.imageName;
+            view.processes.push_back(entry);
+        }
+        view.processViewAvailable = true;
+        view.processViewReason = QStringLiteral("内核枚举真实返回 %1 / %2 个进程（IOCTL_SN_ENUM_PROCESS）。")
+                                     .arg(view.processes.size())
+                                     .arg(kernelList.total);
+    } else if (status.state == KernelComponentState::Unavailable) {
         view.processViewAvailable = false;
         view.processViewReason = QStringLiteral("内核组件不可用：%1（没有 SudoNativeCore.sys 或环境不允许加载）")
                                      .arg(status.detail.isEmpty() ? QStringLiteral("未检测到驱动") : status.detail);
@@ -411,14 +432,64 @@ KernelView queryKernelView()
         view.processViewReason = QStringLiteral("SudoNativeCore 已注册但设备未打开（%1），内核进程视图不可用")
                                      .arg(status.detail.isEmpty() ? QStringLiteral("无法打开设备") : status.detail);
     } else {
-        // 设备能打开也只代表白名单接口可用；当前驱动没有“内核进程枚举”IOCTL，
-        // 因此进程级内核视图仍然是不可用的 —— 不拿用户态结果冒充内核结果。
         view.processViewAvailable = false;
-        view.processViewReason = QStringLiteral(
-            "内核进程视图不可用：SudoNativeCore 只提供白名单接口（结束进程 / MSR / 内核删文件），"
-            "没有内核进程枚举 IOCTL。此处不展示伪造的内核数据。");
+        view.processViewReason = kernelList.message.isEmpty()
+                                     ? QStringLiteral("内核进程视图不可用：驱动没有返回进程枚举结果。")
+                                     : QStringLiteral("内核进程视图不可用：%1").arg(kernelList.message);
     }
     return view;
+}
+
+// 当前用户态快照 vs 内核视图：只标出“只在一边出现”的进程
+QVector<DiffEntry> diffProcessViews(const Snapshot& userMode, const KernelView& kernelView)
+{
+    QVector<DiffEntry> entries;
+    if (!kernelView.processViewAvailable)
+        return entries;
+
+    QHash<quint32, const SnapshotProcess*> userIndex;
+    for (const SnapshotProcess& process : userMode.processes)
+        userIndex.insert(process.pid, &process);
+
+    QSet<quint32> kernelPids;
+    for (const KernelProcessViewEntry& process : kernelView.processes)
+        kernelPids.insert(process.pid);
+
+    for (const KernelProcessViewEntry& process : kernelView.processes) {
+        if (userIndex.contains(process.pid))
+            continue;
+        DiffEntry entry;
+        entry.group = QStringLiteral("进程（视图差异）");
+        entry.key = QStringLiteral("kernel|%1").arg(process.pid);
+        entry.name = process.imageName.isEmpty() ? QStringLiteral("PID %1").arg(process.pid) : process.imageName;
+        entry.kind = DiffKind::OnlyKernel;
+        entry.currentText = QStringLiteral("PID %1 · 父 PID %2 · 线程 %3 · 句柄 %4%5")
+                               .arg(process.pid)
+                               .arg(process.parentPid)
+                               .arg(process.threadCount)
+                               .arg(process.handleCount)
+                               .arg(process.protectedProcess ? QStringLiteral(" · PPL") : QString());
+        entry.evidence = QStringLiteral("内核进程枚举返回，但用户态 Toolhelp 没有这个 PID。"
+                                        "差异不等于恶意（可能是竞态或用户态枚举被过滤）。");
+        entry.pid = process.pid;
+        entries.push_back(entry);
+    }
+
+    for (const SnapshotProcess& process : userMode.processes) {
+        if (kernelPids.contains(process.pid))
+            continue;
+        DiffEntry entry;
+        entry.group = QStringLiteral("进程（视图差异）");
+        entry.key = QStringLiteral("user|%1").arg(process.pid);
+        entry.name = process.name.isEmpty() ? QStringLiteral("PID %1").arg(process.pid) : process.name;
+        entry.kind = DiffKind::OnlyUserMode;
+        entry.baselineText = QStringLiteral("PID %1").arg(process.pid);
+        entry.evidence = process.path.isEmpty() ? QStringLiteral("用户态 Toolhelp 有的 PID，内核枚举里没有。")
+                                                : process.path;
+        entry.pid = process.pid;
+        entries.push_back(entry);
+    }
+    return entries;
 }
 
 } // namespace Sn

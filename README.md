@@ -143,10 +143,12 @@ on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICM
   startup items, listening ports and drivers. Every row shows baseline value, current value and an
   evidence path. Differences are coloured by kind and are explicitly labelled "a difference is not
   malware"; double-click a row to jump to that PID in the process table.
-- **Kernel view**: the right pane only shows what the driver really returns. `SudoNativeCore.sys`
-  exposes a whitelisted IOCTL set (kill process / MSR / kernel file delete) and has **no** kernel
-  process-enumeration IOCTL, so the kernel process pane stays disabled with an explicit reason instead
-  of echoing user-mode data. Kernel module listing comes from `EnumDeviceDrivers` (real data).
+- **Kernel view**: the kernel process table comes from a real `IOCTL_SN_ENUM_PROCESS`
+  (`NtQuerySystemInformation(SystemProcessInformation)` inside the driver, read-only, paged); the module
+  table from `EnumDeviceDrivers`. When the driver is not loaded the whole kernel pane is hidden and the
+  page states why — it never echoes user-mode data as if it were kernel data. Processes that appear on
+  only one side are listed as "view differences" (`only in kernel` / `only in user mode`), which the page
+  labels as a lead, not as malware.
 
 ## Privilege and safety
 

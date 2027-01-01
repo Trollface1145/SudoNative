@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QVector>
 
 namespace Sn {
 
@@ -44,6 +45,32 @@ KernelAction disableKernelComponent();
 
 // 白名单 IOCTL：仅结束指定 PID，不提供任意读写
 KernelAction kernelTerminateProcess(quint32 pid);
+
+// ---------------- 内核态进程枚举（只读，影子对比的内核视图） ----------------
+struct KernelProcessEntry {
+    quint32 pid = 0;
+    quint32 parentPid = 0;
+    quint32 threadCount = 0;
+    quint32 handleCount = 0;
+    quint32 sessionId = 0;
+    quint32 flags = 0;              // bit0 PPL，bit1 PPL 轻量级
+    qint64 createTimeQuad = 0;      // 100ns since 1601（与 FILETIME 同口径）
+    QString imageName;
+};
+
+struct KernelProcessList {
+    bool ok = false;
+    bool available = false;         // 设备能打开且驱动支持该能力
+    long ntstatus = 0;
+    unsigned long win32Error = 0;
+    quint32 total = 0;
+    QString message;
+    QVector<KernelProcessEntry> processes;
+};
+
+// 从内核态拿全量进程快照（分页拉取，最多 maxEntries 条）。
+// 驱动未就绪 → ok=false、available=false，message 说明原因，绝不伪造数据。
+KernelProcessList kernelEnumerateProcesses(quint32 maxEntries = 8192);
 
 // 以内核身份删除文件（内核句柄 + FileDispositionInformationEx / POSIX 语义）。
 // 用途：删运行中的映像（用户态会拿到 STATUS_CANNOT_DELETE / 拒绝访问）。需要内核组件已加载。

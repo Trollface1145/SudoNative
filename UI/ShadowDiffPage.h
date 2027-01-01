@@ -65,17 +65,20 @@ private:
     QLabel* m_diffSummary = nullptr;
     QLabel* m_evidenceLabel = nullptr;
     QTableView* m_processView = nullptr;
+    QTableView* m_kernelProcessView = nullptr;
     QTableView* m_moduleView = nullptr;
     QTableWidget* m_diffTable = nullptr;
 
     Snapshot m_current;
     Snapshot m_baseline;
+    KernelView m_kernelView;      // 最近一次内核视图查询结果（不可用时为空）
     QString m_baselinePath;
     std::shared_ptr<std::atomic<bool>> m_cancelFlag;
     qint64 m_captureStartedMs = 0;
     bool m_capturing = false;
     bool m_baselineLoaded = false;
     QAbstractTableModel* m_processModel = nullptr;
+    QAbstractTableModel* m_kernelProcessModel = nullptr;
     QAbstractTableModel* m_moduleModel = nullptr;
 };
 

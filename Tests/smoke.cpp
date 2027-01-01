@@ -759,6 +759,37 @@ int main(int argc, char** argv)
         }
     }
 
+    // 22. 内核进程枚举：驱动没加载时必须如实报不可用，视图差异不能凭空造数据
+    {
+        const Sn::KernelProcessList list = Sn::kernelEnumerateProcesses();
+        const Sn::KernelStatus status = Sn::queryKernelStatus();
+        if (status.deviceOpen && list.ok) {
+            check(!list.processes.isEmpty(), QStringLiteral("内核枚举：真的拿到了进程"));
+            check(list.total >= list.processes.size() || list.total == 0,
+                  QStringLiteral("内核枚举：总数不小于返回条数"),
+                  QStringLiteral("%1 / %2").arg(list.total).arg(list.processes.size()));
+            const Sn::KernelView view = Sn::queryKernelView();
+            check(view.processViewAvailable, QStringLiteral("内核枚举：内核视图标记为可用"));
+            Sn::SnapshotOptions options;
+            options.includeSignatures = false;
+            options.includeWindows = false;
+            const Sn::Snapshot current = Sn::captureSnapshot(options, nullptr, nullptr, nullptr);
+            Q_UNUSED(Sn::diffProcessViews(current, view));
+            check(true, QStringLiteral("内核枚举：视图差异可计算"));
+        } else {
+            check(!list.ok && !list.available, QStringLiteral("内核枚举：驱动未就绪时如实报不可用"),
+                  list.message);
+            check(list.message.contains(QStringLiteral("未就绪")) || !list.message.isEmpty(),
+                  QStringLiteral("内核枚举：给出不可用原因"), list.message);
+            check(list.processes.isEmpty(), QStringLiteral("内核枚举：不可用时返回空表，不伪造"));
+            const Sn::KernelView view = Sn::queryKernelView();
+            check(!view.processViewAvailable, QStringLiteral("内核枚举：内核视图保持禁用"));
+            Sn::Snapshot emptyUser;
+            check(Sn::diffProcessViews(emptyUser, view).isEmpty(),
+                  QStringLiteral("内核枚举：内核视图不可用时视图差异为空"));
+        }
+    }
+
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))
         << "（失败 " << g_failures << " 项）\n";
     out.flush();

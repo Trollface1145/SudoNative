@@ -42,22 +42,41 @@ QVector<DiffEntry> diffSnapshots(const Snapshot& baseline, const Snapshot& curre
                                  const DiffOptions& options);
 
 // ============================================================ 内核视图
-// 只有 SudoNativeCore 的设备真的打开、且确实提供了对应 IOCTL 时才 available=true。
-// 当前驱动是白名单接口（结束进程 / MSR / 内核删文件），没有内核进程枚举 IOCTL，
-// 所以进程级内核视图一律不可用 —— 这里如实返回，不伪造数据。
+// 只有 SudoNativeCore 的设备真的打开、且驱动确实返回了数据时才 available=true；
+// 驱动没加载 / 没有对应 IOCTL 时如实说明原因，绝不伪造内核数据。
 struct KernelModuleViewEntry {
     QString name;
     quint64 baseAddress = 0;
     quint64 imageSize = 0;
 };
 
+struct KernelProcessViewEntry {
+    quint32 pid = 0;
+    quint32 parentPid = 0;
+    quint32 threadCount = 0;
+    quint32 handleCount = 0;
+    quint32 sessionId = 0;
+    bool protectedProcess = false;
+    bool protectedLight = false;
+    qint64 createTimeQuad = 0;
+    QString imageName;
+};
+
 struct KernelView {
     bool processViewAvailable = false;
     QString processViewReason;
-    bool moduleViewAvailable = false;    // EnumDeviceDrivers 返回的内核模块列表
+    quint32 kernelProcessTotal = 0;        // 内核报告的进程总数
+    QVector<KernelProcessViewEntry> processes;
+    bool moduleViewAvailable = false;      // EnumDeviceDrivers 返回的内核模块列表
     QVector<KernelModuleViewEntry> modules;
+    bool capabilityKnown = false;          // 是否成功读到驱动能力位图
+    quint32 capabilities = 0;
 };
 
 KernelView queryKernelView();
+
+// 用户态视图 vs 内核视图：只在一边出现的进程（差异不等于恶意，只是线索）。
+// 内核视图不可用时返回空表 —— 不拿用户态数据凑数。
+QVector<DiffEntry> diffProcessViews(const Snapshot& userMode, const KernelView& kernelView);
 
 } // namespace Sn

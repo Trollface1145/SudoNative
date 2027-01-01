@@ -44,6 +44,39 @@ constexpr ULONG kIoctlClockQuery =
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x812, METHOD_BUFFERED, FILE_READ_DATA);
 constexpr ULONG kIoctlFileDelete =
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, METHOD_BUFFERED, FILE_WRITE_DATA);
+constexpr ULONG kIoctlEnumProcess =
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_READ_DATA);
+
+constexpr ULONG kCapEnumProcess = 0x00000008;
+constexpr ULONG kCapTerminate = 0x00000001;
+constexpr ULONG kCapMsr = 0x00000002;
+constexpr ULONG kCapFileDelete = 0x00000004;
+
+// 与 Public.h 完全一致
+struct SnProcessEntry {
+    ULONG Pid;
+    ULONG ParentPid;
+    ULONG ThreadCount;
+    ULONG HandleCount;
+    ULONG SessionId;
+    ULONG Flags;
+    LONGLONG CreateTimeQuad;
+    ULONGLONG Reserved;
+    wchar_t ImageName[16];
+};
+
+struct SnEnumProcessRequest {
+    ULONG StartIndex;
+    ULONG MaxEntries;
+    ULONG Reserved;
+};
+
+struct SnEnumProcessResponseHeader {
+    LONG Status;
+    ULONG Total;
+    ULONG Returned;
+    ULONG Reserved;
+};
 
 constexpr ULONG kMsrPerfStatus = 0x198;
 constexpr ULONG kMsrPerfCtl = 0x199;
@@ -410,6 +443,86 @@ struct SnFileDeleteResponse {
 };
 
 } // namespace
+
+KernelProcessList kernelEnumerateProcesses(quint32 maxEntries)
+{
+    KernelProcessList list;
+
+    HANDLE device = CreateFileW(kDevicePath, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (device == INVALID_HANDLE_VALUE) {
+        list.win32Error = GetLastError();
+        list.message = QStringLiteral("内核组件未就绪：%1").arg(win32ErrorText(list.win32Error));
+        return list;
+    }
+
+    constexpr ULONG kPage = 128;
+    QVector<BYTE> buffer(qsizetype(sizeof(SnEnumProcessResponseHeader) + kPage * sizeof(SnProcessEntry)));
+    ULONG startIndex = 0;
+
+    while (list.processes.size() < qint64(maxEntries)) {
+        SnEnumProcessRequest request{};
+        request.StartIndex = startIndex;
+        request.MaxEntries = kPage;
+
+        DWORD returned = 0;
+        const BOOL ok = DeviceIoControl(device, kIoctlEnumProcess, &request, sizeof(request), buffer.data(),
+                                        ULONG(buffer.size()), &returned, nullptr);
+        if (!ok) {
+            list.win32Error = GetLastError();
+            list.message = QStringLiteral("IOCTL_SN_ENUM_PROCESS 失败：%1").arg(win32ErrorText(list.win32Error));
+            CloseHandle(device);
+            return list;
+        }
+        if (returned < sizeof(SnEnumProcessResponseHeader)) {
+            list.message = QStringLiteral("内核返回长度异常（%1 字节）。").arg(returned);
+            CloseHandle(device);
+            return list;
+        }
+
+        const auto* header = reinterpret_cast<const SnEnumProcessResponseHeader*>(buffer.constData());
+        list.ntstatus = header->Status;
+        list.total = header->Total;
+        if (header->Status != 0) {
+            list.message = QStringLiteral("内核枚举失败：NTSTATUS %1")
+                               .arg(NativeApi::ntstatusText(header->Status));
+            CloseHandle(device);
+            return list;
+        }
+
+        const ULONG available =
+            (returned - ULONG(sizeof(SnEnumProcessResponseHeader))) / ULONG(sizeof(SnProcessEntry));
+        const auto* entries = reinterpret_cast<const SnProcessEntry*>(
+            buffer.constData() + sizeof(SnEnumProcessResponseHeader));
+        for (ULONG index = 0; index < header->Returned && index < available; ++index) {
+            const SnProcessEntry& entry = entries[index];
+            KernelProcessEntry item;
+            item.pid = entry.Pid;
+            item.parentPid = entry.ParentPid;
+            item.threadCount = entry.ThreadCount;
+            item.handleCount = entry.HandleCount;
+            item.sessionId = entry.SessionId;
+            item.flags = entry.Flags;
+            item.createTimeQuad = entry.CreateTimeQuad;
+            item.imageName = QString::fromWCharArray(entry.ImageName);
+            list.processes.push_back(item);
+            if (qint64(list.processes.size()) >= qint64(maxEntries))
+                break;
+        }
+
+        if (header->Returned == 0)
+            break;
+        startIndex += header->Returned;
+        if (startIndex >= header->Total)
+            break;
+    }
+
+    CloseHandle(device);
+    list.available = true;
+    list.ok = true;
+    list.message = QStringLiteral("内核枚举 %1 / %2 个进程。").arg(list.processes.size()).arg(list.total);
+    return list;
+}
 
 KernelAction deleteFileAtKernel(const QString& path)
 {

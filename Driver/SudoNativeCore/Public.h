@@ -32,6 +32,11 @@
 #define IOCTL_SN_FILE_DELETE \
     CTL_CODE(SN_IOCTL_DEVICE_TYPE, 0x813, METHOD_BUFFERED, FILE_WRITE_DATA)
 
+// 内核态进程枚举（只读）：影子对比的“内核视图”就拿这份数据，
+// 用来和用户态 Toolhelp 结果对照，看有没有只在一边出现的进程。
+#define IOCTL_SN_ENUM_PROCESS \
+    CTL_CODE(SN_IOCTL_DEVICE_TYPE, 0x802, METHOD_BUFFERED, FILE_READ_DATA)
+
 typedef struct _SN_TERMINATE_REQUEST {
     ULONG Pid;
     ULONG Reserved;
@@ -71,10 +76,11 @@ typedef struct _SN_CLOCK_RESPONSE {
     ULONGLONG MaxNonTurboRatio; // 0x198[15:8] 对应的当前倍频上限参考
 } SN_CLOCK_RESPONSE, *PSN_CLOCK_RESPONSE;
 
-#define SN_KERNEL_ABI_VERSION 2
+#define SN_KERNEL_ABI_VERSION 3
 #define SN_CAP_TERMINATE 0x00000001
 #define SN_CAP_MSR 0x00000002
 #define SN_CAP_FILE_DELETE 0x00000004
+#define SN_CAP_ENUM_PROCESS 0x00000008
 
 // 变长结构：头部 8 字节 + PathLengthBytes 字节的 UTF-16 路径（不含结尾 NUL）
 typedef struct _SN_FILE_DELETE_REQUEST {
@@ -88,3 +94,35 @@ typedef struct _SN_FILE_DELETE_RESPONSE {
     ULONG Deleted;            // 1 = 已标记删除
     ULONG Reserved;
 } SN_FILE_DELETE_RESPONSE, *PSN_FILE_DELETE_RESPONSE;
+
+// ---------------- 内核进程枚举（只读） ----------------
+// 字段全部来自 NtQuerySystemInformation(SystemProcessInformation) 的真实返回，
+// 不暴露 EPROCESS 地址、不提供任何写能力。
+#define SN_PROCESS_FLAG_PROTECTED       0x00000001  // PPL（PsIsProtectedProcess）
+#define SN_PROCESS_FLAG_PROTECTED_LIGHT 0x00000002  // PPL 轻量级（PsIsProtectedProcessLight）
+
+typedef struct _SN_PROCESS_ENTRY {
+    ULONG Pid;
+    ULONG ParentPid;
+    ULONG ThreadCount;
+    ULONG HandleCount;
+    ULONG SessionId;
+    ULONG Flags;
+    LONGLONG CreateTimeQuad;   // 100ns since 1601（与 FILETIME 同口径）
+    ULONGLONG Reserved;        // 固定 0，不返回内核地址
+    WCHAR ImageName[16];       // 映像短名（不含 NUL 结尾的上限内）
+} SN_PROCESS_ENTRY, *PSN_PROCESS_ENTRY;
+
+typedef struct _SN_ENUM_PROCESS_REQUEST {
+    ULONG StartIndex;          // 分页起点（从 0 开始）
+    ULONG MaxEntries;          // 本次最多返回多少条（按输出缓冲区长度钳制）
+    ULONG Reserved;
+} SN_ENUM_PROCESS_REQUEST, *PSN_ENUM_PROCESS_REQUEST;
+
+typedef struct _SN_ENUM_PROCESS_RESPONSE {
+    LONG Status;               // NTSTATUS
+    ULONG Total;               // 内核里的进程总数
+    ULONG Returned;            // 本次实际返回条数
+    ULONG Reserved;
+    SN_PROCESS_ENTRY Entries[1];
+} SN_ENUM_PROCESS_RESPONSE, *PSN_ENUM_PROCESS_RESPONSE;

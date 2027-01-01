@@ -138,6 +138,77 @@ private:
     QVector<SnapshotProcess> m_items;
 };
 
+// ---------------------------------------------------------------- 内核进程模型
+class KernelProcessModel : public QAbstractTableModel
+{
+public:
+    explicit KernelProcessModel(QObject* parent = nullptr)
+        : QAbstractTableModel(parent)
+    {
+    }
+
+    void setProcesses(QVector<KernelProcessViewEntry> items)
+    {
+        beginResetModel();
+        m_items = std::move(items);
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : m_items.size();
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : 7;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        if (role != Qt::DisplayRole || orientation != Qt::Horizontal)
+            return QVariant();
+        static const QStringList headers = {
+            QStringLiteral("PID"), QStringLiteral("父 PID"), QStringLiteral("映像"),
+            QStringLiteral("线程"), QStringLiteral("句柄"), QStringLiteral("会话"),
+            QStringLiteral("保护")
+        };
+        return headers.value(section);
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() >= m_items.size())
+            return QVariant();
+        const KernelProcessViewEntry& entry = m_items.at(index.row());
+        if (role == Qt::DisplayRole) {
+            switch (index.column()) {
+            case 0: return entry.pid;
+            case 1: return entry.parentPid;
+            case 2: return entry.imageName.isEmpty() ? QStringLiteral("PID %1").arg(entry.pid) : entry.imageName;
+            case 3: return entry.threadCount;
+            case 4: return entry.handleCount;
+            case 5: return entry.sessionId;
+            case 6:
+                if (entry.protectedProcess)
+                    return QStringLiteral("PPL");
+                if (entry.protectedLight)
+                    return QStringLiteral("PPL-轻量级");
+                return QStringLiteral("—");
+            default: return QVariant();
+            }
+        }
+        if (role == Qt::TextAlignmentRole && (index.column() == 0 || index.column() == 1
+                                              || index.column() == 3 || index.column() == 4
+                                              || index.column() == 5))
+            return int(Qt::AlignRight | Qt::AlignVCenter);
+        return QVariant();
+    }
+
+private:
+    QVector<KernelProcessViewEntry> m_items;
+};
+
 // ---------------------------------------------------------------- 内核模块模型
 class KernelModuleModel : public QAbstractTableModel
 {
@@ -328,7 +399,30 @@ void ShadowDiffPage::buildUi()
     m_kernelHint = hintLabel(QStringLiteral("正在查询内核组件状态…"), kernelPanel);
     kernelLayout->addWidget(m_kernelHint);
 
-    m_moduleView = new QTableView(kernelPanel);
+    auto* kernelSplitter = new QSplitter(Qt::Vertical, kernelPanel);
+    kernelSplitter->setChildrenCollapsible(false);
+
+    m_kernelProcessView = new QTableView(kernelSplitter);
+    m_kernelProcessModel = new KernelProcessModel(m_kernelProcessView);
+    m_kernelProcessView->setModel(m_kernelProcessModel);
+    m_kernelProcessView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_kernelProcessView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_kernelProcessView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_kernelProcessView->setAlternatingRowColors(true);
+    m_kernelProcessView->setWordWrap(false);
+    m_kernelProcessView->verticalHeader()->setVisible(false);
+    m_kernelProcessView->verticalHeader()->setDefaultSectionSize(24);
+    m_kernelProcessView->horizontalHeader()->setHighlightSections(false);
+    m_kernelProcessView->horizontalHeader()->setStretchLastSection(true);
+    m_kernelProcessView->setColumnWidth(0, 64);
+    m_kernelProcessView->setColumnWidth(1, 64);
+    m_kernelProcessView->setColumnWidth(2, 150);
+    m_kernelProcessView->setColumnWidth(3, 56);
+    m_kernelProcessView->setColumnWidth(4, 56);
+    m_kernelProcessView->setColumnWidth(5, 56);
+    kernelSplitter->addWidget(m_kernelProcessView);
+
+    m_moduleView = new QTableView(kernelSplitter);
     m_moduleModel = new KernelModuleModel(m_moduleView);
     m_moduleView->setModel(m_moduleModel);
     m_moduleView->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -340,9 +434,12 @@ void ShadowDiffPage::buildUi()
     m_moduleView->horizontalHeader()->setStretchLastSection(true);
     m_moduleView->setColumnWidth(0, 220);
     m_moduleView->setColumnWidth(1, 130);
-    kernelLayout->addWidget(m_moduleView, 1);
-    kernelLayout->addWidget(hintLabel(QStringLiteral("上表是 EnumDeviceDrivers 真实返回的已加载内核模块（只读）。"
-                                                   "进程级内核视图需要内核进程枚举 IOCTL；驱动没有这个接口时不显示、也不伪造。"),
+    kernelSplitter->addWidget(m_moduleView);
+    kernelSplitter->setStretchFactor(0, 3);
+    kernelSplitter->setStretchFactor(1, 2);
+    kernelLayout->addWidget(kernelSplitter, 1);
+    kernelLayout->addWidget(hintLabel(QStringLiteral("上方内核进程表来自 IOCTL_SN_ENUM_PROCESS（NtQuerySystemInformation 的真实返回），"
+                                                   "下方是 EnumDeviceDrivers 返回的内核模块。驱动不可用时整块不显示数据，也不伪造。"),
                                       kernelPanel));
     splitter->addWidget(kernelPanel);
     splitter->setStretchFactor(0, 3);
@@ -586,7 +683,7 @@ void ShadowDiffPage::loadBaseline()
 // ============================================================ 差异
 void ShadowDiffPage::recomputeDiff()
 {
-    if (!m_baselineLoaded || m_current.isEmpty()) {
+    if (m_current.isEmpty()) {
         m_diffTable->setRowCount(0);
         m_diffSummary->setText(m_baselineLoaded
                                    ? QStringLiteral("基线已载入；点「立即采集」得到当前快照后即可对比。")
@@ -601,12 +698,28 @@ void ShadowDiffPage::recomputeDiff()
     options.listeners = m_listenersBox->isChecked();
     options.drivers = m_driversBox->isChecked();
 
-    const QVector<DiffEntry> entries = diffSnapshots(m_baseline, m_current, options);
+    QVector<DiffEntry> entries;
+    if (m_baselineLoaded)
+        entries = diffSnapshots(m_baseline, m_current, options);
+    // 用户态视图 vs 内核视图的差异（只有驱动可用时才有内容；没有基线也能看）
+    if (options.processes) {
+        const QVector<DiffEntry> viewDiff = diffProcessViews(m_current, m_kernelView);
+        entries += viewDiff;
+    }
+    if (entries.isEmpty()) {
+        m_diffTable->setRowCount(0);
+        m_diffSummary->setText(m_baselineLoaded
+                                   ? QStringLiteral("按当前勾选的对比项没有差异（基线 %1 → 当前 %2）。")
+                                         .arg(m_baseline.meta.takenAtIso, m_current.meta.takenAtIso)
+                                   : QStringLiteral("还没有基线；当前只剩下「用户态 vs 内核视图」的对比，此时没有差异。"));
+        return;
+    }
     m_diffTable->setRowCount(entries.size());
 
     int added = 0;
     int removed = 0;
     int changed = 0;
+    int viewOnly = 0;
     const bool dark = Theme::isDarkMode();
     for (int row = 0; row < entries.size(); ++row) {
         const DiffEntry& entry = entries.at(row);
@@ -627,6 +740,12 @@ void ShadowDiffPage::recomputeDiff()
             ++changed;
             color = Theme::warning();
             background = dark ? QColor(0x38, 0x2C, 0x18) : QColor(0xFD, 0xF5, 0xE6);
+            break;
+        case DiffKind::OnlyKernel:
+        case DiffKind::OnlyUserMode:
+            ++viewOnly;
+            color = Theme::accentEnd();
+            background = dark ? QColor(0x14, 0x2E, 0x33) : QColor(0xE7, 0xF6, 0xF9);
             break;
         default:
             break;
@@ -656,32 +775,43 @@ void ShadowDiffPage::recomputeDiff()
         m_diffSummary->setText(QStringLiteral("按当前勾选的对比项没有差异（基线 %1 → 当前 %2）。")
                                    .arg(m_baseline.meta.takenAtIso, m_current.meta.takenAtIso));
     } else {
-        m_diffSummary->setText(QStringLiteral("差异 %1 项：新增 %2 / 消失 %3 / 属性变化 %4。"
+        m_diffSummary->setText(QStringLiteral("差异 %1 项：新增 %2 / 消失 %3 / 属性变化 %4 / 视图差异 %5。"
                                               "差异不等于恶意，请按证据逐项核对；本页只读，不会杀进程或改配置。")
                                    .arg(entries.size())
                                    .arg(added)
                                    .arg(removed)
-                                   .arg(changed));
+                                   .arg(changed)
+                                   .arg(viewOnly));
     }
 }
 
 // ============================================================ 内核视图
 void ShadowDiffPage::refreshKernelView()
 {
-    const KernelView view = queryKernelView();
-    if (auto* model = static_cast<KernelModuleModel*>(m_moduleModel))
-        model->setModules(view.modules);
+    m_kernelView = queryKernelView();
 
-    if (view.processViewAvailable) {
-        m_kernelHint->setText(QStringLiteral("内核进程视图可用。"));
+    if (auto* model = static_cast<KernelProcessModel*>(m_kernelProcessModel))
+        model->setProcesses(m_kernelView.processes);
+    if (auto* model = static_cast<KernelModuleModel*>(m_moduleModel))
+        model->setModules(m_kernelView.modules);
+
+    // 驱动不可用时整块表不显示数据，只留原因，绝不用用户态数据填空
+    m_kernelProcessView->setVisible(m_kernelView.processViewAvailable);
+    m_kernelProcessView->setMinimumHeight(m_kernelView.processViewAvailable ? 160 : 0);
+    m_moduleView->setVisible(m_kernelView.moduleViewAvailable);
+
+    if (m_kernelView.processViewAvailable) {
+        m_kernelHint->setText(QStringLiteral("内核进程视图可用：%1").arg(m_kernelView.processViewReason));
     } else {
         m_kernelHint->setText(QStringLiteral("内核进程视图不可用（已禁用，不伪造数据）：%1")
-                                  .arg(view.processViewReason));
+                                  .arg(m_kernelView.processViewReason));
     }
-    if (!view.moduleViewAvailable) {
+    if (!m_kernelView.moduleViewAvailable) {
         m_kernelHint->setText(m_kernelHint->text()
                               + QStringLiteral("\n内核模块列表也不可用（EnumDeviceDrivers 没有返回数据）。"));
     }
+
+    recomputeDiff();
 }
 
 void ShadowDiffPage::setBusy(bool busy)
