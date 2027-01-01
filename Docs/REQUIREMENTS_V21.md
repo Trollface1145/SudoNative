@@ -1,69 +1,120 @@
-# SudoNative V2.1（0.2.1-alpha）需求与实现记录
-> English: [REQUIREMENTS_V21.en.md](REQUIREMENTS_V21.en.md)
+# Requirements V2.1 (0.2.1-alpha): requirements and implementation record
 
+> 中文: [REQUIREMENTS_V21.zh.md](REQUIREMENTS_V21.zh.md)
 
-本文对应 V2 之后用户提出的 6 条新需求。逐条给出实现状态、边界与验证方式。
+This file answers the six requirements raised after V2, one by one with status, boundaries and how each
+was verified.
 
-## 1. 进入完全模式后自动加载驱动（原需求：「驱动在进入完全模式后会自动加载并且提权到最高权限」）
+## 1. Load the driver automatically when entering full mode
 
-- **已实现（驱动自动加载）**：进入完全模式（启动向导选择，或横幅 / 设置中切换）时，`MainWindow::autoLoadKernelComponent()` 会检查 `SudoNativeCore.sys` 是否存在；存在则直接调用 `enableKernelComponent()` 注册并启动内核服务，结果写入状态栏与审计日志（`kernel-enable`，detail 标注「完全模式自动加载」）。切回安全模式不会自动卸载，需要手动停止。
-- **未实现（提权到最高权限）**：把本进程令牌提升到 SYSTEM / TrustedInstaller 属于令牌劫持式提权，等同于在系统上留后门，且会破坏「不以系统身份静默运行」的产品前提。本项目不实现令牌劫持，也不修改其他进程的令牌。
-- 内核结束进程本身已经具备「用户态拿不到的权限」：驱动以内核身份执行 `ZwTerminateProcess`，不需要本进程变成 SYSTEM。因此完全模式 + 可选驱动已经覆盖了原来想用提权达成的实际效果。
-- 限制：本机没有 WDK，`SudoNativeCore.sys` 未编译；驱动加载还会受测试签名 / HVCI / Secure Boot 约束，失败时只提示原因，不做任何绕过。
+Original request: "the driver should load automatically after entering full mode and escalate to the
+highest privilege".
 
-## 2. 启动时询问分辨率与模式
+- **Implemented (auto-load)**: when full mode is entered (startup menu, banner or settings),
+  `MainWindow::autoLoadKernelComponent()` checks whether `SudoNativeCore.sys` exists; if so it calls
+  `enableKernelComponent()` to register and start the kernel service, and the result goes to the status
+  bar and the audit log (`kernel-enable`, remark "auto-loaded by full mode"). Switching back to safe mode
+  does not unload it automatically; stopping is a manual step.
+- **Not implemented (escalate to highest privilege)**: raising this process token to SYSTEM /
+  TrustedInstaller is token hijacking. It equals leaving a backdoor on the system and breaks the premise
+  that the tool never runs silently as SYSTEM. The project does not hijack tokens and does not modify
+  other processes' tokens.
+- Kernel termination already has a privilege user mode cannot obtain: the driver calls
+  `ZwTerminateProcess` as kernel identity, so the process itself never needs to become SYSTEM.
+  Full mode plus the optional driver therefore covers what elevation was meant to achieve.
+- Limits: without the WDK the driver is not compiled; loading is also constrained by test signing /
+  HVCI / Secure Boot, and failures only report the reason — nothing is bypassed.
 
-- 新增 `UI/StartupDialog`：每次启动弹出，包含
-  - 当前显示器分辨率与 DPI 缩放；
-  - 界面缩放（100 / 110 / 125%）；
-  - 窗口大小（自适应 / 1280×800 / 1440×900 / 1600×1000 / 最大化）；
-  - 主题（浅色 / 暗色）；
-  - 启动模式：保护模式（只读）/ 完全模式（需要管理员）。
-- 完全模式只对本次运行有效（不写 `mode/fullMode`），重启后重新询问；非管理员会话下完全模式不可选。
-- 新增启动页（`QSplashScreen`，520×300 蓝青渐变，显示名称、版本、当前步骤），在启动向导之前显示约 0.7 秒。
-- 窗口尺寸会被压回当前屏幕可用区域，避免小屏（1280×768）下窗口超出屏幕。
+## 2. Ask for resolution and mode at startup
 
-## 3. 资源页细分为 CPU / GPU / 内存 / 磁盘 / 网络
+- New `UI/StartupDialog`, shown on every launch, containing:
+  - current monitor resolution and DPI scale;
+  - UI scale (100 / 110 / 125%);
+  - window size (fit content / 1280×800 / 1440×900 / 1600×1000 / maximized);
+  - theme (light / dark);
+  - startup mode: protected (read-only) or full (requires administrator).
+- Full mode applies to the current run only (it never writes `mode/fullMode`) and is re-asked after a
+  restart; it is unavailable in a non-elevated session.
+- A splash screen (`QSplashScreen`, 520×300 blue-cyan gradient showing name, version and current step)
+  appears for about 0.7 s before the wizard. Since v0.3.1 the order is
+  **startup menu → splash → main window**.
+- Window size is clamped to the current screen's available area so small screens (1280×768) never
+  overflow.
 
-- `UI/ResourcePage` 改为 5 个子页（`QTabWidget`）：
-  - **CPU**：总占用卡 + 逐逻辑核占用条（4 列网格）+ 采样口径说明；
-  - **GPU**：`IDXGIAdapter3::QueryVideoMemoryInfo` 读取显存预算与用量（每 3 秒），显示厂商、专用显存、共享系统内存、用量条；按 LUID 去重（同一适配器多输出只显示一次）；无驱动支持时退回静态显存；
-  - **内存**：物理内存 / 提交量进度条 + 系统缓存 + 内核分页池 / 非分页池 + 进程/线程/句柄 + 运行时间；
-  - **磁盘**：读 + 写合计吞吐卡 + 读写明细 + `IOCTL_DISK_PERFORMANCE` 口径说明；
-  - **网络**：接收吞吐卡 + 收发速率明细 + `GetIfTable` 口径说明（连接明细仍在「网络」页）。
-- 新增 `Core/GpuMetrics`（DXGI，链接 `dxgi.lib`）。
+## 3. Split the resource page into CPU / GPU / memory / disk / network
 
-## 4. 支持暗色、十六进制编辑器、启动页
+`UI/ResourcePage` became five sub-pages (`QTabWidget`):
 
-- **暗色**：`Theme::setDarkMode()`。样式表仍是同一份 QSS，暗色时按固定顺序做颜色替换（背景 `#0B1120`、卡片 `rgba(20,30,48,…)`、文字 `#E6EDF7` 等），图表等自绘控件通过 `Theme::textPrimary()` 等访问器自动跟随。顶栏新增「暗色 / 浅色」按钮，设置对话框新增主题下拉，选择写入 `ui/darkMode` 并在启动向导中沿用。
-- **十六进制编辑器**（新页「十六进制」）：打开任意文件（上限 32 MB，超出只载入前 32 MB），16 字节/行、偏移 + 十六进制 + ASCII 三栏；支持十进制/`0x` 偏移跳转、文本或 `48 65 6C 6C 6F` 形式搜索（从当前命中位置继续查找）；「编辑字节…」只改内存副本（二次确认，写入 `hex-edit` 审计），「保存副本…」另存为文件（写入 `hex-save` 审计），不直接覆盖原文件。
-- **启动页**：见第 2 条。
+- **CPU**: total usage card + per logical core bars (4-column grid) + measurement notes;
+- **GPU**: `IDXGIAdapter3::QueryVideoMemoryInfo` reads budget and usage (every 3 s), showing vendor,
+  dedicated memory, shared system memory and a usage bar; de-duplicated by LUID (one adapter with several
+  outputs appears once); falls back to static memory when the driver does not support it;
+- **memory**: physical / committed progress bars + system cache + paged / non-paged kernel pools +
+  process / thread / handle counts + uptime;
+- **disk**: combined read + write throughput card + read/write detail + `IOCTL_DISK_PERFORMANCE` notes;
+- **network**: receive throughput card + send/receive detail + `GetIfTable` notes
+  (per-connection detail stays on the network page).
+- New `Core/GpuMetrics` (DXGI, links `dxgi.lib`).
 
-## 5. 应用瞄准镜把 SudoNative 置顶、无法选择其他窗口
+## 4. Dark theme, hex editor, splash screen
 
-- 修复点在 `Core/WindowTarget.cpp`：原来的实现只把「覆盖层窗口句柄」当作忽略对象，一旦 `WindowFromPoint` 命中主窗口或覆盖层（都属于本进程），就直接返回无效结果，于是看起来「只能选中自己」。
-- 现在：命中窗口若属于本进程（`GetWindowThreadProcessId == GetCurrentProcessId()`）或位于忽略列表，则沿 Z 序 `GetWindow(GW_HWNDNEXT)` 向下查找，跳过本进程窗口与不可见窗口，取第一个真实顶层窗口；确实没有可选目标时给出「光标下方只有 SudoNative 自己的窗口」提示。
+- **Dark theme**: `Theme::setDarkMode()`. One QSS is kept and recoloured in a fixed order for dark mode
+  (background `#0B1120`, cards `rgba(20,30,48,…)`, text `#E6EDF7`, …); custom-painted widgets follow
+  through accessors such as `Theme::textPrimary()`. A "dark / light" button was added to the top bar and a
+  theme combo box to settings; the choice is written to `ui/darkMode` and reused by the startup wizard.
+- **Hex editor** (new page): opens any file up to 32 MB (only the first 32 MB is loaded), 16 bytes per row
+  with offset / hex / ASCII columns; decimal and `0x` offset jumps, text or `48 65 6C 6C 6F` style search
+  (continuing from the current hit). Since v0.3.1 the view is `UI/HexEditView` with in-place editing,
+  yellow marking and "save and reload" with a re-read verification; a separate file is still produced by
+  "save copy" (audited as `hex-save`), the original file is not overwritten directly.
+- **Splash screen**: see item 2.
 
-## 6. 完全模式下不再逐项限制（原需求：「可以在 SudoNative 为所欲为（不会有任何限制，除了警告框）」）
+## 5. Crosshair picker kept bringing SudoNative forward, other windows unselectable
 
-- **已放开**：完全模式下 `结束进程`、`降低完整性级别`、`删除主程序`、`Ring 0 结束进程` 一次性全部放开，不再需要在设置里逐项勾选；设置页三个开关改为状态展示（勾选且不可编辑）。
-- **保留的硬性拒绝**（不是「开关」，是代码里的固定判断，避免把系统或本程序自己弄坏）：
-  - 拒绝自身进程；
-  - 拒绝 PID 0 / PID 4；
-  - 拒绝受保护进程（PPL / `PsIsProtectedProcess`）；
-  - 拒绝进程镜像名白名单内的系统关键进程；
-  - 「删除主程序」拒绝 Windows 系统目录与 Program Files 下的文件。
-- 每个高危动作仍然弹出确认框（警告框），并写入审计日志；审计日志只记录操作、PID、路径、结果与错误码，不记录令牌内容等敏感数据。
-- 实验性页（悬空指针 / 堆栈溢出 / 内存泄漏 / 死锁）按用户要求**保持骨架、不做任何实际注入**，也未做测试。
+- The fix lives in `Core/WindowTarget.cpp`: the old code treated only the overlay window handle as
+  "ignored", so as soon as `WindowFromPoint` hit the main window or the overlay (both are this process) it
+  returned an invalid result, which looked like "only itself can be selected".
+- Now: if the hit window belongs to this process
+  (`GetWindowThreadProcessId == GetCurrentProcessId()`) or is in the ignore list, the code walks down the Z
+  order with `GetWindow(GW_HWNDNEXT)`, skipping this process's windows and invisible ones, and takes the
+  first real top-level window. When there is genuinely nothing to select it says
+  "only SudoNative's own windows under the cursor".
+- v0.3.1 additionally minimizes the main window while picking and restores it after a window is chosen, so
+  the overlay no longer pushes the application to the front.
 
-## 本轮未完成（下一阶段）
+## 6. No per-item limits in full mode
 
-- **真正抓包**：计划用原生 `SOCK_RAW + SIO_RCVALL`（管理员权限，仅本机 IPv4 流量）实现抓包页，解析 IP / TCP / UDP / ICMP 头，列表 + 十六进制详情；不引入 Npcap 依赖。
-- **修改驱动**：限定为「自有驱动（SudoNativeCore）的注册、启动、停止、替换与驱动文件管理」，不做系统驱动内存补丁、不绕过 PatchGuard / DSE。
+Original request: "in full mode it should be possible to do anything in SudoNative (no limits, only warning
+boxes)".
 
-## 验证记录
+- **Unlocked**: in full mode terminate process, integrity downgrade, delete main image and Ring 0 terminate
+  are all unlocked at once; the three settings switches became status-only (checked and read-only).
+  v0.3.1 extends this rule: **only safe / protected mode is read-only**, new features are operable by
+  default.
+- **Remaining hard refusals** (fixed code-level decisions, not switches, so the system or the tool itself
+  is not broken):
+  - the tool's own process;
+  - PID 0 and PID 4;
+  - protected processes (PPL / `PsIsProtectedProcess`);
+  - critical system processes on the image-name block list;
+  - "delete main image" refuses files inside the Windows system directory and Program Files.
+- Every dangerous action still shows a confirmation dialog and writes an audit record (operation, PID,
+  path, result, error code — never token contents).
+- The stability page (formerly "experimental": dangling pointer / stack overflow / memory leak / deadlock)
+  keeps its skeleton on purpose and performs no real injection or testing.
 
-- Release 构建通过（MSVC 2022 x64 + Qt 6.8.3）。
-- `SnSmoke.exe` 冒烟 42 项全部通过。
-- 启动向导（浅色 / 暗色）、资源页 CPU / GPU / 内存 / 磁盘 / 网络、十六进制编辑器均已实机截图核对。
-- 审计日志继续写入 `%LOCALAPPDATA%\SudoNative\audit\audit-YYYYMMDD.log`。
+## Not completed in that round (next stage)
+
+- **Real packet capture**: planned with native `SOCK_RAW + SIO_RCVALL` (administrator, local IPv4 only),
+  parsing IP / TCP / UDP / ICMP headers, list plus hex detail, without an Npcap dependency.
+  Shipped later as `SnCapture.sys` (WFP).
+- **Driver management**: limited to registering, starting, stopping and replacing the project's own drivers
+  — no patching of system driver memory, no PatchGuard / DSE bypass.
+
+## Verification record
+
+- Release build passed (MSVC 2022 x64 + Qt 6.8.3).
+- `SnSmoke.exe`: all 42 checks passed.
+- Startup wizard (light / dark), resource sub-pages CPU / GPU / memory / disk / network and the hex editor
+  were verified with real screenshots.
+- Audit logs keep going to `%LOCALAPPDATA%\SudoNative\audit\audit-YYYYMMDD.log`.

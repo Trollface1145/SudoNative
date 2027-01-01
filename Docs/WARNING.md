@@ -1,67 +1,73 @@
-# SudoNative 使用警告
+# SudoNative usage warning
 
-> English: [WARNING.en.md](WARNING.en.md)
+> 中文: [WARNING.zh.md](WARNING.zh.md)
 
-SudoNative（简称 Sn）是 Windows 原生调试 / 诊断工具箱，最终目标是防御性 ARK 工具。
-**v0.3.1-Assessment 已经是真正能动手的 ARK 工具箱：观察系统，并在显式确认之后做真实处置**
-（结束进程、调整 ACL、内存原地编辑、可选内核组件）。
+SudoNative (Sn) is a native Windows debugging / diagnostic toolbox whose goal is a defensive ARK tool.
+**v0.3.1-Assessment is a real ARK toolbox: it observes the system and, after explicit confirmation,
+actually remediates** (terminate processes, adjust ACLs, edit memory in place, load optional kernel
+components).
 
-## 允许的用途
+## Allowed use
 
-- 学术交流、教学演示、技术研究
-- 本机系统诊断与性能排查
-- 经明确授权的软件调试（授权范围包含目标机器与目标进程）
+- academic exchange, teaching demonstrations, technical research
+- system diagnosis and performance troubleshooting on your own machine
+- software debugging with explicit authorization (scope must cover the target machine and processes)
 
-## 严禁的用途
+## Forbidden use
 
-- 游戏反作弊绕过、外挂开发
-- 未授权内存注入、未授权远程控制
-- 隐藏进程 / 隐藏驱动
-- 绕过 PatchGuard、DSE 等内核保护机制
-- 对抗安全软件
-- 任何形式的恶意软件行为
+- game anti-cheat bypass, cheat development
+- unauthorized memory injection or remote control
+- hiding processes or drivers
+- bypassing kernel protections such as PatchGuard or DSE
+- fighting security products
+- any form of malicious behaviour
 
-滥用上述能力可能违反当地法律法规与软件服务条款。**滥用者自行承担全部法律责任。**
+Abuse may violate local law and software terms of service. **Abusers bear full legal responsibility.**
 
-## 能力与开关状态（v0.3.1）
+## Capabilities and gating (v0.3.1)
 
-| 能力 | 默认状态 | 开启条件 |
+| Capability | Default | How to enable |
 | --- | --- | --- |
-| 观察（进程 / 内存 / 网络 / 驱动 / 窗口 / 注册表） | 可用 | — |
-| 结束进程 / 结束进程树 | 禁用 | 完全模式 + 确认框 |
-| 应用瞄准镜 | 可用（只选中 PID） | — |
-| 降低完整性级别 | 禁用 | 完全模式 + 确认框 |
-| 删除主程序 | 禁用 | 完全模式 + 确认框 |
-| 内存读取 / 原地编辑 / 保存并重载 | 禁用 | 完全模式 + 确认框（写入审计 + 回读校验） |
-| 文件提权（文件或文件夹取所有权 / 改 ACL） | 禁用 | 完全模式；递归需显式勾选 |
-| 窗口管理、右键菜单、注册表写入 | 可用 | 写入需要完全模式 |
-| 内核驱动（SudoNativeCore / SnStable / SnCapture / SnFlow） | 禁用 | 完全模式 + 显式部署已有 .sys |
-| MSR 调频（行星齿轮变速箱） | 禁用 | 完全模式 + 内核组件 + 警告确认 |
+| Observe everything (processes, memory, network, drivers, windows, registry) | available | — |
+| Terminate process / process tree | disabled | full mode + confirmation |
+| Crosshair target picker | available (selects a PID only) | — |
+| Integrity level downgrade | disabled | full mode + confirmation |
+| Delete main image | disabled | full mode + confirmation |
+| Memory read / in-place edit / save and reload | disabled | full mode + confirmation (writes audited, re-read verified) |
+| File ownership / ACL elevation (file or folder) | disabled | full mode; recursion must be opted in |
+| Window management, context-menu and registry editing | available | full mode for writes |
+| Kernel drivers (`SudoNativeCore`, `SnStable`, `SnCapture`, `SnFlow`) | disabled | full mode + explicit deploy of an existing `.sys` |
+| Clock adjust via MSR (planetary gearbox) | disabled | full mode + kernel component + warning confirmation |
 
-完全模式只在本次运行有效，重启后自动回到保护模式。
+Full mode applies to the current run only; restarting returns to protected mode.
 
-**只有保护模式 / 安全模式才是只读**；完全模式下新功能默认可操作，但每个危险动作仍有确认框与审计记录。
+**Only protected / safe mode is read-only.** In full mode, features are operable by default instead of
+being locked one by one, but every dangerous action still opens a confirmation dialog and writes audit
+records.
 
-## 明确不包含的能力
+## Explicitly not implemented
 
-| 能力 | 状态 |
+| Capability | Status |
 | --- | --- |
-| 任意内核内存读写 | 不实现 |
-| 令牌劫持式提权到 SYSTEM / TrustedInstaller | 不实现 |
-| 隐藏进程 / 隐藏驱动 | 不实现 |
-| 绕过 PatchGuard / DSE | 不实现 |
-| 注入 / 外挂模板 / 反作弊规避 | 不实现 |
-| 对抗安全软件 | 不实现 |
-| 远程 shell / 联网上报 | 不实现 |
-| 修改 Windows 显示模式 | 不实现 |
+| Arbitrary kernel memory read/write | not implemented |
+| Silent escalation to SYSTEM / TrustedInstaller (token hijack) | not implemented |
+| Hiding processes or drivers | not implemented |
+| Bypassing PatchGuard / DSE | not implemented |
+| Cheat templates, anti-cheat evasion | not implemented |
+| Fighting security products | not implemented |
+| Remote shell / network reporting channel | not implemented |
+| Changing the Windows display mode | not implemented |
 
-## 危险操作的保护措施
+## Safeguards around dangerous actions
 
-1. 所有危险动作需要「完全模式 + 确认框」，保护模式下禁用并红色描边。
-2. 每次危险操作写入审计日志：时间、操作、PID / 路径、结果、错误码。**不记录密码与令牌。**
-3. 拒绝自身、PID 0、PID 4、System、Registry、受保护进程（PPL）、系统关键进程
-   （smss / csrss / wininit / winlogon / services / lsass 等）与 Windows 保护目录。
-4. 非管理员启动时不会请求 UAC；只有用户主动点击「以管理员重启」才会弹系统 UAC。
-5. 内核组件只提供白名单接口（按 PID 结束进程 / MSR 读写 / 频率快照 / 内核删除文件），
-   加载需用户显式部署，且受测试签名 / Secure Boot / HVCI 约束；界面会显示这三项本机状态，
-   失败时给出 `NTSTATUS`。
+1. Dangerous actions require full mode plus a confirmation dialog; they are disabled and outlined in
+   red while protected.
+2. Every dangerous action is written to the audit log: time, operation, PID / path, result, error code.
+   **Passwords and tokens are never recorded.**
+3. Refused unconditionally: the tool's own process, PID 0, PID 4, System, Registry, protected processes
+   (PPL), critical system processes (smss / csrss / wininit / winlogon / services / lsass, …) and
+   Windows protected directories.
+4. No UAC prompt at startup; the system UAC appears only when the user clicks "restart as administrator".
+5. Kernel components expose purpose-built whitelisted interfaces only, require explicit deployment, and
+   are constrained by test signing / Secure Boot / HVCI. The UI shows those three states and reports
+   `NTSTATUS` on failure.

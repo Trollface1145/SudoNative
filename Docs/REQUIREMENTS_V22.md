@@ -1,81 +1,105 @@
-# SudoNative V2.2 修正说明
-> English: [REQUIREMENTS_V22.en.md](REQUIREMENTS_V22.en.md)
+# Requirements V2.2 (0.2.1-alpha): correction notes
 
+> 中文: [REQUIREMENTS_V22.zh.md](REQUIREMENTS_V22.zh.md)
 
-对应版本：0.2.1-alpha。本轮按用户追加的 5 条修正（编号 0–4）逐条落地，并保留 V2 的分阶段安全边界。
+Corresponds to 0.2.1-alpha. The five corrections (numbered 0–4) requested after V2.1 were implemented one
+by one, keeping the staged safety boundaries.
 
-## 1. 暗色模式补全
+## 1. Completing dark mode
 
-- 以前只有卡片与背景换了色，输入框、列表视图、滚动区、单选按钮仍是浅色。本轮补齐：
-  `QPlainTextEdit / QTextEdit / QTextBrowser`、`QListView / QTreeView`、`QScrollArea`（含 viewport 透明）、
-  `QRadioButton`（含选中蓝环）、`:disabled` 灰字，以及 `ChartWidget` 网格线改用 `Theme::border()`。
-- 顶栏状态 chip（管理员 / 完全模式 / 安全模式）在深底上对比不足，暗色下单独给了一套配色：
-  `ChipOk` 绿、`ChipWarn` 琥珀、`ChipDanger` 红、`ChipMuted` 灰蓝。
-- 资源页全部子页、十六进制页、内存编辑对话框、进程表、启动向导均已在暗色下实机截图核对。
+- Previously only cards and the background changed colour; inputs, list views, scroll areas and radio
+  buttons stayed light. Now covered: `QPlainTextEdit / QTextEdit / QTextBrowser`,
+  `QListView / QTreeView`, `QScrollArea` (transparent viewport), `QRadioButton` (including the checked blue
+  ring), `:disabled` grey text, and `ChartWidget` grid lines switched to `Theme::border()`.
+- Top-bar status chips (administrator / full mode / safe mode) lacked contrast on dark backgrounds, so dark
+  mode got its own palette: `ChipOk` green, `ChipWarn` amber, `ChipDanger` red, `ChipMuted` grey-blue.
+- Every resource sub-page, the hex page, the memory editor dialog, the process table and the startup wizard
+  were verified with real dark-mode screenshots.
 
-## 2. 主页与资源页信息量
+## 2. Information density on the home and resource pages
 
-主页新增：屏幕分辨率 / DPI / 缩放、系统目录、安装时间（注册表缺失时回退到 `kernel32.dll` 创建时间）、
-提交内存（含百分比）、虚拟地址空间、页面大小 / 分配粒度、处理器频率。
+Home adds: screen resolution / DPI / scale, system directory, install date (falling back to the
+`kernel32.dll` creation time when the registry value is missing), committed memory (with percentage),
+virtual address space, page size / allocation granularity and processor frequency.
 
-资源页：
+Resource page:
 
-- 五个子页（CPU / GPU / 内存 / 磁盘 / 网络）全部加了折线图，120 点、1 秒一点：
-  CPU 总占用 %、物理内存 %、磁盘读 / 写 MB/s、网络收 / 发 MB/s、显存用量 %。
-- 每个子页套滚动区，内容再多也不会把窗口最小高度顶大（1280×768 小屏必需）。
-- GPU 适配器按 LUID 与（描述 + 厂商 + 专用显存）双重去重，实机从 3 条降到 2 条
-  （Intel HD 4600、Microsoft Basic Render Driver）。
-- 显存用量明确标注为「本进程显存用量」（DXGI `QueryVideoMemoryInfo` 进程 0 的口径），不冒充整机占用。
+- All five sub-pages (CPU / GPU / memory / disk / network) gained line charts: 120 points, one per second —
+  CPU total %, physical memory %, disk read / write MB/s, network receive / send MB/s, video memory usage %.
+- Each sub-page lives in a scroll area so long content cannot raise the window's minimum height
+  (essential on 1280×768 screens).
+- GPU adapters are de-duplicated by LUID and by (description + vendor + dedicated memory); the real machine
+  went from three entries to two (Intel HD 4600, Microsoft Basic Render Driver).
+- Video memory usage is explicitly labelled "this process's video memory usage"
+  (DXGI `QueryVideoMemoryInfo` for process 0) and never pretends to be whole-machine usage.
 
-## 3. 分辨率适配
+## 3. Resolution adaptation
 
-- 窗口钳制改为按「可见边框」计算：`clampToScreen()` 用 `frameGeometry - size()` 求边框，再留 2 px 余量；
-- 首次显示后再钳一次（`showEvent` + `QTimer::singleShot(0)`），因为原生边框要等窗口显示后才确定。
-- 实机 1280×768、DPI 96 实测：客户区 1278×695，可见窗口 1280×729（可用区 1280×728），不再越界。
-- 顶栏压缩：标题块最小宽 206→150，导航按钮内边距 11→8 px，权限 chip 文案缩短为「管理员 · SeDebug」
-  （细节进工具提示与菜单）。
+- Window clamping now works from the **visible frame**: `clampToScreen()` derives the frame from
+  `frameGeometry - size()` and keeps a 2 px margin.
+- Clamping runs once more after the first show (`showEvent` + `QTimer::singleShot(0)`), because the native
+  frame is only final once the window is shown.
+- Measured on 1280×768 at DPI 96: client area 1278×695, visible window 1280×729 (available area 1280×728),
+  no overflow.
+- Top bar compression: title block minimum width 206 → 150, navigation button padding 11 → 8 px, privilege
+  chip shortened to "Administrator · SeDebug" (details moved into tooltips and menus).
 
-## 4. 去横幅 + 进程表信息量
+## 4. Banner removal + process table density
 
-- 管理员横幅彻底删除，改为顶栏「菜单 ▾」二级菜单：模式切换 / 启用 SeDebug / 提权重启 / 设置 /
-  暗色 / 不透明度（75·85·100）/ 审计目录 / 关于。顶栏只保留权限 chip、模式 chip、菜单按钮。
-- 进程表从 14 列扩到 25 列：PID、PPID、父进程名、进程名、路径、命令行、架构、会话 ID、完整性、
-  保护（PPL）、用户名、启动时间、线程、句柄、GDI、USER、工作集、峰值工作集、私有字节、虚拟大小、
-  页错误、CPU、优先级、文件说明、公司。
-- 采样侧新增：`ProcessIdToSessionId`、`GetPriorityClass`、`NtQueryInformationProcess(ProcessVmCounters)`、
-  `GetGuiResources`、版本信息（`GetFileVersionInfo`，按路径缓存）、PPID→进程名反查。
-- 进程详细信息对话框同步扩到 23 项；进程页右键 / 危险操作菜单新增「内存查看 / 编辑…」。
+- The administrator banner was removed entirely and replaced by a top-bar "Menu ▾" with a second level:
+  mode switch / enable SeDebug / restart elevated / settings / dark mode / opacity (75·85·100) / audit
+  directory / about. The top bar keeps only the privilege chip, mode chip and menu button.
+- The process table grew from 14 to 25 columns: PID, PPID, parent name, name, path, command line,
+  architecture, session ID, integrity, protection (PPL), user, start time, threads, handles, GDI, USER,
+  working set, peak working set, private bytes, virtual size, page faults, CPU, priority, file description,
+  company.
+- Sampling additions: `ProcessIdToSessionId`, `GetPriorityClass`,
+  `NtQueryInformationProcess(ProcessVmCounters)`, `GetGuiResources`, version info
+  (`GetFileVersionInfo`, cached by path), PPID → process name lookup.
+- The process detail dialog grew to 23 fields; the process page context menu and the danger menu gained
+  "view / edit memory…".
 
-## 5. 内存读取 / 枚举 / 修改（纯用户态）
+## 5. Memory read / enumerate / modify (pure user mode)
 
-新增 `UI/MemoryEditorDialog`：
+New `UI/MemoryEditorDialog`:
 
-- 枚举：`VirtualQueryEx` 全地址空间扫描，跳过空闲区、上限 2 万条，列出基址 / 大小 / 类型 / 状态 / 保护；
-- 读取：`ReadProcessMemory` 读取选中区域前 16 KB，按 12 位偏移 + 16 字节 + ASCII 三列显示；
-- 修改（v0.3.1 起改为原地编辑）：十六进制视图由 `UI/HexEditView`（`QAbstractScrollArea` 自绘）承担，
-  点选字节后直接敲两位十六进制即改，`Tab` 在十六进制区 / ASCII 区之间切换，ASCII 区可直接输可打印字符，
-  `Esc` 撤销当前字节；改过的字节在视图里用**黄色加粗**标出，只存在于本窗口，同时顶部提示「改动 N 字节」；
-- 「保存并重载」：把改动按连续段合并成 `WriteProcessMemory` 写入目标进程 → 立即 `ReadProcessMemory` 回读整页刷新，
-  并用回读内容逐字节比对，没生效（只读页 / 写时复制 / 被目标改回）的字节重新标黄，状态栏如实报告差异数；
-  不再保留「编辑字节…」弹窗写法；「保存副本…」仍只导出当前页为本地 .bin，不动目标进程；
-- 保护模式下「保存并重载」禁用并拒绝写入；切换区域 / 重载 / 重新枚举前若有未写入改动会先确认；
-- 审计：`mem-enum` / `mem-read` / `mem-write` / `mem-save` 四类动作写入审计日志（每段连续写入单独一条）；
-- 不提供内核级任意读写，也不改目标进程的页保护（不做 `VirtualProtectEx` 绕过）。
+- Enumerate: `VirtualQueryEx` over the whole address space, skipping free regions, capped at 20 000
+  entries, listing base address / size / type / state / protection.
+- Read: `ReadProcessMemory` reads the first 16 KB of the selected region, shown as 12-digit offset +
+  16 bytes + ASCII.
+- Modify (in-place editing since v0.3.1): the hex view is `UI/HexEditView`
+  (a self-painted `QAbstractScrollArea`). Select a byte and type two hex digits to change it, `Tab` switches
+  between the hex and ASCII panes, the ASCII pane accepts printable characters directly, `Esc` reverts the
+  current byte. Changed bytes are shown **bold yellow**, exist only inside the dialog, and the header shows
+  "N bytes changed".
+- "Save and reload": merges changes into contiguous runs, writes them with `WriteProcessMemory`, then
+  immediately `ReadProcessMemory`s the whole page, compares byte by byte, re-marks bytes that did not stick
+  (read-only page / copy-on-write / rewritten by the target) and reports the difference count honestly.
+  The old "edit bytes…" dialog is gone. "Save copy…" still exports the current page to a local `.bin` and
+  never touches the target process.
+- In protected mode "save and reload" is disabled and writes are refused; switching region, reloading or
+  re-enumerating with pending changes asks for confirmation first.
+- Audit: `mem-enum` / `mem-read` / `mem-write` / `mem-save`, one record per contiguous write.
+- No kernel-level arbitrary read/write, and page protection is never changed (no `VirtualProtectEx` bypass).
 
-## UI 收敛
+## UI consolidation
 
-- 能进二级菜单的都进了：模式 / SeDebug / 提权 / 设置 / 主题 / 不透明度 / 审计目录 / 关于。
-- 资源页的细分从「一张大卡片」改为五个子页 + 滚动区，页面之间不再互相挤高度。
+- Anything that fits a second level went there: mode / SeDebug / elevation / settings / theme / opacity /
+  audit directory / about.
+- The resource page went from one big card to five sub-pages with scroll areas, so pages no longer compete
+  for height.
 
-## 仍未完成（下一阶段）
+## Still missing at that time (next stage)
 
-- 真正抓包：`SOCK_RAW + SIO_RCVALL` 的采集线程与 UI 尚未实现。
-- 驱动管理：自有驱动的部署 / 启停 / 替换的可视化管理页尚未实现。
-- 内核驱动 `SudoNativeCore.sys` 仍因本机无 WDK（且不允许装 C 盘）不参与构建，
-  完全模式会提示「未找到 SudoNativeCore.sys」，Ring 0 结束进程不可用。
+- Real packet capture: the `SOCK_RAW + SIO_RCVALL` capture thread and UI were not implemented.
+  Later replaced by `SnCapture.sys` (WFP).
+- Driver management: the visual page for deploying / starting / stopping / replacing the project's own
+  drivers did not exist yet; it exists as of v0.3.1.
+- `SudoNativeCore.sys` was not part of the build (no WDK on that machine and C: was off limits), so full
+  mode reported "SudoNativeCore.sys not found" and Ring 0 termination was unavailable.
 
-## 截图
+## Screenshots
 
-`Docs/screenshots/`：`v22-startup-dark.png`、`v22-home-dark.png`、`v22-res-cpu-dark.png`、
-`v22-res-gpu-dark.png`、`v22-res-mem-dark.png`、`v22-res-disk-dark.png`、`v22-res-net-dark.png`、
-`v22-process-dark.png`、`v22-memory-editor-dark.png`。
+`Docs/screenshots/`: `v22-startup-dark.png`, `v22-home-dark.png`, `v22-res-cpu-dark.png`,
+`v22-res-gpu-dark.png`, `v22-res-mem-dark.png`, `v22-res-disk-dark.png`, `v22-res-net-dark.png`,
+`v22-process-dark.png`, `v22-memory-editor-dark.png`.

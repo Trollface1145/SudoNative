@@ -1,36 +1,39 @@
-# 法律与使用边界声明
+# Legal notice and scope of use
 
-> English: [LEGAL.en.md](LEGAL.en.md)
+> 中文: [LEGAL.zh.md](LEGAL.zh.md)
 
-## 1. 项目定位
+## 1. Positioning
 
-SudoNative（Sn）定位于**防御性 ARK 工具**与**系统诊断工具箱**：
-它观察系统状态（进程、线程、句柄、内存、驱动、连接），而不是修改别人系统的状态。
+SudoNative (Sn) is a **defensive ARK tool** and **system diagnostic toolbox**: it observes system state
+(processes, threads, handles, memory, drivers, connections) rather than tampering with someone else's
+machine.
 
-v0.3.1-Assessment 在「只观察」的基础上加入了**本机、需显式确认**的处置能力：结束进程、
-降低完整性级别、删除主程序、内存原地编辑、文件取所有权 / 改 ACL、窗口与注册表管理，
-以及默认不部署的可选内核组件。所有处置能力都只作用于本机，且都需要完全模式与确认框。
+v0.3.1-Assessment adds local, explicitly confirmed control capabilities to the earlier observation-only
+scope: terminate process, integrity level downgrade, image deletion, in-place memory editing,
+file ownership / ACL work, window / registry management, and optional kernel components.
+Every control capability acts on the local machine only, requires full mode, and always shows a
+confirmation dialog first.
 
-## 2. 行为准则
+## 2. Code of conduct
 
-- 只在**自己的机器**或**获得书面授权**的机器上运行。
-- 获得授权时，授权范围必须明确：目标机器、时间窗口、允许的操作类型。
-- 不将本工具用于规避安全产品、反作弊系统或访问控制。
-- 不将本工具改造成注入器、外挂、后门或远控。
+- Run it only on **your own machine** or on a machine you have **written authorization** for.
+- With authorization, the scope must be explicit: target machine, time window, allowed operation types.
+- Do not use the tool to circumvent security products, anti-cheat systems or access control.
+- Do not turn the tool into an injector, cheat, backdoor or remote-control client.
 
-## 3. 数据处理
+## 3. Data handling
 
-- 审计日志写入 `%LOCALAPPDATA%\SudoNative\audit\audit-YYYYMMDD.log`。
-- 日志字段固定为：时间、操作、PID、路径、结果、错误码、补充说明。
-- **不采集、不记录**：密码、令牌（Token）、凭据、剪贴板、键盘输入、屏幕内容。
-- 本程序不出网：没有网络上报通道，也没有远程 shell。
+- The audit log is written to `%LOCALAPPDATA%\SudoNative\audit\audit-YYYYMMDD.log`.
+- Fixed fields: time, operation, PID, path, result, error code, remark.
+- **Never collected or recorded**: passwords, tokens, credentials, clipboard, keystrokes, screen content.
+- The application has no network channel: no telemetry upload, no remote shell.
 
-## 4. 免责
+## 4. Disclaimer
 
-本程序按「现状」提供，不附带任何明示或默示担保。因使用本程序造成的
-数据损坏、系统不稳定、服务中断或法律风险，由使用者自行承担。
+The software is provided "as is", without warranty of any kind. Data damage, system instability,
+service interruption or legal risk arising from its use is the user's responsibility.
 
-## 5. 许可
+## 5. Licensing
 
-- 本仓库源代码：由项目作者决定（第一版未附开源许可文件）。
-- 第三方组件：Qt 6 采用 LGPLv3，详见 `Docs/THIRD_PARTY_NOTICES.md`。
+- Repository source code: decided by the project author (no open-source licence file in this revision).
+- Third-party components: Qt 6 under LGPLv3 — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

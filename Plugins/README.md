@@ -1,28 +1,32 @@
-# 插件系统（骨架）
+# Plugin system (skeleton)
 
-v0.1.0-alpha **不加载任何插件**。本目录只有接口定义与策略说明，属于预留骨架。
+> English (default) · 中文: [README.zh.md](README.zh.md)
 
-## 策略
+v0.1.0-alpha **loads no plugins**. This directory holds only the interface definition and the policy;
+it is a reserved skeleton.
 
-| 规则 | 说明 |
+## Policy
+
+| Rule | Description |
 | --- | --- |
-| 默认禁用 | 宿主启动不扫描目录，不接受命令行 `--plugin` |
-| 白名单风险等级 | 只有 `RiskLevel::ReadOnly` 才允许加载（v0.1 未开放加载器） |
-| 高危不暴露 | 注入、内存写入、驱动加载不属于插件接口的职责 |
-| ABI 一致 | 插件必须用同一 MSVC 工具集、x64 编译，`abiVersion` 必须匹配 |
-| 失败隔离 | 将来加载失败只记日志并跳过，不影响宿主启动 |
-| 可信来源 | 仅加载用户明确放置且已知来源的 DLL |
+| Disabled by default | The host does not scan the directory on startup and does not accept CLI `--plugin` |
+| Risk-level whitelist | Only `RiskLevel::ReadOnly` may be loaded (the loader is not opened in v0.1) |
+| No high-risk exposure | Injection, memory writing and driver loading are not the plugin interface's job |
+| ABI match | Plugins must be built with the same MSVC toolset, x64, and a matching `abiVersion` |
+| Failure isolation | A future loader only logs and skips a failing plugin; host startup is unaffected |
+| Trusted origin | Only DLLs the user placed explicitly and whose origin is known are loaded |
 
-## 接口
+## Interface
 
-见 `PluginApi.h`：
+See `PluginApi.h`:
 
-- `Sn::Plugin::PluginInfo`：名称、版本、作者、风险等级
-- `Sn::Plugin::RiskLevel`：ReadOnly / Diagnostics / Privileged / Dangerous
-- 导出符号名：`SnGetPluginInfo`
+- `Sn::Plugin::PluginInfo`: name, version, author, risk level
+- `Sn::Plugin::RiskLevel`: ReadOnly / Diagnostics / Privileged / Dangerous
+- Exported symbol: `SnGetPluginInfo`
 
-## 后续版本计划
+## Roadmap
 
-1. v0.2：只读插件加载器（显式路径 + 风险等级校验 + 签名校验可选）
-2. v0.3：诊断增强插件（仅读，走同一套 Core 采样接口）
-3. 任何高危能力都必须经过独立的安全评审与明确授权，不随版本默认开启
+1. v0.2: read-only plugin loader (explicit path + risk-level check + optional signature check)
+2. v0.3: diagnostic plugins (read-only, through the same Core sampling interfaces)
+3. Any high-risk capability must pass an independent security review and explicit authorization, and
+   is never enabled by default with a release

@@ -1,231 +1,234 @@
-# 验收清单（v0.3.1-Assessment）
+# Acceptance checklist (v0.3.1-Assessment)
 
-> English: [ACCEPTANCE.en.md](ACCEPTANCE.en.md)
+> 中文: [ACCEPTANCE.zh.md](ACCEPTANCE.zh.md)
 
-对应 V2 需求基线 [REQUIREMENTS_V2.md](REQUIREMENTS_V2.md) 与后续修正轮次。每一项均可在构建产物上手工复核。
+Derived from the V2 baseline [REQUIREMENTS_V2.md](REQUIREMENTS_V2.md) and the later correction
+rounds. Every item can be checked by hand on the build output.
 
-## 1. 权限流程
+## 1. Privilege flow
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| P1 | 默认普通权限可启动，不弹 UAC | 直接双击 exe，manifest 为 `asInvoker`，系统无 UAC 弹窗 |
-| P2 | 顶部状态显示「普通权限」 | 顶部栏右侧标签 + 状态栏 + 主页「权限状态」 |
-| P3 | 点击「以管理员重启」先弹应用内确认 | 弹出说明 UAC 与 SeDebugPrivilege 用途的确认框 |
-| P4 | 同意后通过 `ShellExecuteEx(runas)` 重启 | 系统 UAC → 新实例；旧实例退出 |
-| P5 | 管理员实例显示明显横幅 | 横幅含「管理员」「完整性级别」「SeDebugPrivilege」与「仅只读模式 / 继续」 |
-| P6 | 启用 SeDebugPrivilege 前再次确认并写审计 | 点「继续」→ 确认框 → 成功后在审计日志出现 `enable-sedebug` 记录 |
-| P7 | 启用失败不静默 | 失败弹窗说明原因（`GetLastError` / `FormatMessage`）并降级为仅管理员 |
-| P8 | 不自动提权到 SYSTEM / TrustedInstaller | 代码中无相关调用路径 |
+| P1 | Starts with normal privileges, no UAC prompt | Double-click the exe: manifest is `asInvoker`, no UAC dialog |
+| P2 | Top bar shows "normal privileges" | Top-right label, status bar and home "privilege state" |
+| P3 | "Restart as administrator" asks inside the app first | Dialog explaining UAC and SeDebugPrivilege |
+| P4 | Restart uses `ShellExecuteEx(runas)` | System UAC → new instance; the old instance exits |
+| P5 | Elevated instance is clearly distinguishable | Top-bar chips show administrator / integrity level / SeDebug / run mode |
+| P6 | Enabling SeDebugPrivilege is confirmed and audited | Confirmation dialog → on success an `enable-sedebug` audit record appears |
+| P7 | Failures are never silent | Dialog with `GetLastError` / `FormatMessage` |
+| P8 | No automatic escalation to SYSTEM / TrustedInstaller | No such code path exists |
 
-## 2. 进程页
+## 2. Process page
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| T1 | 列表含 PID、PPID、名称、路径、命令行、架构、完整性、用户名、启动时间、线程、句柄、工作集、私有字节、CPU | 14 列全部可见，可横向滚动 |
-| T2 | 整机 CPU 用 GetSystemTimes，进程 CPU 用 GetProcessTimes delta | 首次采样 CPU 显示「—」，第二秒起出数 |
-| T3 | 内存用 GetProcessMemoryInfo；打不开的进程显示「拒绝访问」 | 普通权限下系统进程显示「拒绝访问」，不显示 0 |
-| T4 | 1s 刷新，后台线程采样 | 默认 1 秒；切换表格/翻页不卡顿 |
-| T5 | 折线图为环形缓冲 120 点、QPainter 自绘 | 运行 2 分钟后曲线起点开始左移 |
-| T6 | 暂停刷新保留历史 | 暂停后曲线不再生长，恢复后继续追加 |
-| T7 | 搜索 / 排序 | 输入 PID、进程名、路径片段可过滤；点击表头排序 |
-| T8 | 保留选中 PID 与滚动位置 | 刷新过程中选中行不变，滚动条不跳回顶部 |
-| T9 | 结束进程需二次确认并写审计 | 确认后审计日志出现 `terminate` 记录 |
-| T10 | 结束进程树先子后父 | 审计日志顺序为子进程在前 |
-| T11 | 拒绝 PID 0 / 4 / System / Registry / 自身 / 关键 / 受保护进程 | 对应操作弹出「已拒绝」并记录 `terminate-refused` |
-| T12 | 失败显示 GetLastError / FormatMessage | 失败弹窗列出错误码与系统消息 |
+| T1 | Table shows PID, PPID, name, path, command line, architecture, integrity, user, start time, threads, handles, working set, private bytes, CPU | All columns visible, horizontally scrollable |
+| T2 | Machine CPU via `GetSystemTimes`, per-process CPU via `GetProcessTimes` deltas | First sample shows "—", numbers from the second second on |
+| T3 | Memory via `GetProcessMemoryInfo`; inaccessible processes show "access denied" | System processes show "access denied" without elevation, never 0 |
+| T4 | 1 s refresh on a worker thread | Default 1 s; switching tables or paging does not stutter |
+| T5 | Line charts use a 120-sample ring buffer, painted with QPainter | After two minutes the chart start shifts left |
+| T6 | Pausing keeps history | Charts stop growing while paused and continue afterwards |
+| T7 | Search and sort | Filter by PID, name or path fragment; click headers to sort |
+| T8 | Selected PID and scroll position survive refreshes | Selection stays, scrollbar does not jump to top |
+| T9 | Terminating requires confirmation and writes audit | A `terminate` record appears in the audit log |
+| T10 | Process tree terminates children first | Audit order shows children before the parent |
+| T11 | Refuses PID 0 / 4 / System / Registry / own process / critical / protected | Those rows report "refused" and log `terminate-refused` |
+| T12 | Failures show `GetLastError` / `FormatMessage` | Failure dialog lists code and system message |
 
-## 3. 只读页面与骨架
+## 3. Read-only pages and skeletons
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| R1 | 系统调试页只读列驱动 | 驱动名 / 路径 / 基址；无写入按钮 |
-| R2 | 网络页只读 TCP 摘要 | 协议 / 本地 / 远端 / 状态 / PID / 进程 |
-| R3 | 内存Hook与驱动页危险按钮禁用 | 四个按钮灰显，仅「预览二次确认弹窗骨架」可点 |
-| R4 | 实验性页 Not my fault 骨架默认禁用 | 四个「触发（未启用）」灰显 |
-| R5 | 无注入 / Hook / 驱动 / 超频的实际能力 | 全仓库无 `CreateRemoteThread` / `NtLoadDriver` / `WriteProcessMemory` 等调用 |
+| R1 | System debug page lists drivers read-only | Name / path / base address; no write buttons in protected mode |
+| R2 | Network page shows TCP summary read-only | Protocol / local / remote / state / PID / process |
+| R3 | HookDriver danger buttons disabled in protected mode | Buttons greyed with the reason in tooltips |
+| R4 | Stability skeletons stay disabled | Stress buttons require full mode and a deployed driver |
+| R5 | No hidden injection / hook / clock capability | Driving code paths are visible in the UI and audited |
 
-## 4. 外观
+## 4. Appearance
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V1 | 浅色主题，默认 75% 透明度 | 首启动窗口不透明度 75%，顶栏可切 75/85/100 |
-| V2 | 主色蓝 #2563EB → 青 #06B6D4 渐变 | 激活导航项为蓝青渐变；全仓库无紫紫渐变 |
-| V3 | 密集数据区 88%~92% 白表面 | 表格/曲线卡片背景 `rgba(255,255,255,92%)`（QSS 的 alpha 用百分比写法） |
-| V4 | 无 Emoji | 界面文本无 Emoji |
-| V5 | 字体 Segoe UI Variable / Microsoft YaHei | 全局字体族回退链 |
-| V6 | 卡片圆角 10px，行高 26~28px | QSS 圆角 10px；表格默认行高 27px |
-| V7 | 首次启动使用警告并需确认 | 首次运行弹窗，勾选后才进入主界面 |
+| V1 | Light theme, default 75% control opacity | First-run opacity is 75%; the top bar can switch 75 / 85 / 100 |
+| V2 | Accent is #2563EB → #06B6D4 | Active navigation items use the blue-cyan gradient |
+| V3 | Dense data areas use 88–92% white surfaces | Tables and charts use `rgba(255,255,255,92%)` |
+| V4 | No emoji | UI strings contain no emoji |
+| V5 | Fonts fall back Segoe UI Variable / Microsoft YaHei | Global font family chain |
+| V6 | 10 px card radii, 26–28 px rows | QSS radius 10 px, table row height 27 px |
+| V7 | First run shows the usage warning | Dialog appears and must be accepted before the main window |
 
-## 5. 工程
+## 5. Engineering
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| E1 | 目录含 Core / UI / Plugins / Docs / Tests | 见仓库根目录 |
-| E2 | 单实例锁 | 二次启动时激活已有窗口并退出新进程 |
-| E3 | 构建产物不进 Git | `.gitignore` 忽略 `build/`、`*.exe`、`*.dll` 等 |
-| E4 | x64 构建确认 | CMake 校验 `CMAKE_SIZEOF_VOID_P == 8`；Dumpbin / 任务管理器显示 64 位 |
-| E5 | 日志脱敏 | 审计只写时间/操作/PID/路径/结果/错误码 |
-| E6 | 插件默认不加载高危 | `Plugins/PluginApi.h` 中风险等级默认拒绝 |
+| E1 | Directories Core / UI / Driver / Docs / Tests / res | See repository root |
+| E2 | Single-instance lock | A second launch activates the existing window and exits |
+| E3 | Build outputs not in Git | `.gitignore` ignores `build/`, `*.exe`, `*.dll`, … |
+| E4 | x64 build | CMake asserts `CMAKE_SIZEOF_VOID_P == 8`; dumpbin / Task Manager shows 64-bit |
+| E5 | Log redaction | Audit contains time / operation / PID / path / result / error code only |
+| E6 | Plugin skeleton keeps risky capabilities disabled | Risk level defaults to refused in `Plugins/PluginApi.h` |
 
-## 6. 冒烟测试
+## 6. Smoke tests
 
 ```bat
-ctest --test-dir build -C Release --output-on-failure
+build\Release\SnSmoke.exe
+build\bin\Release\SnUiSmoke.exe -o build\ui_real
 ```
 
-期望：`sn_smoke` 全部通过（进程采样、保护规则、树顺序、审计写入、驱动/TCP 查询）。
+Expected: `SnSmoke` all green; `SnUiSmoke` reports "all pages passed" and writes `page_0..page_8.png`.
 
-## 7. V2 验收（0.2.0-alpha）
+## 7. V2 acceptance (0.2.0-alpha)
 
-### 7.1 阶段 0：外观与观察能力
+### 7.1 Stage 0: appearance and observation
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-1 | 透明度作用于控件而非窗口 | 把不透明度调到 75%，窗口后面的内容不会透进来；按钮/输入框/顶栏背景变淡，表格与曲线保持 88%~92% 白底 |
-| V2-2 | 资源页详细度 | 4 张总览卡 + 逐逻辑核占用条（4 列网格）+ 物理/提交两条进度 + 缓存/内核分页/非分页 + 进程/线程/句柄 + 运行时间 |
-| V2-3 | 右键查看进程详细信息 | 右键菜单与双击行都能打开详情对话框，18 项字段齐全，「复制全部」可用 |
-| V2-4 | 分辨率调整 | 设置 → 显示与分辨率：界面缩放 100/110/125，窗口预设 4 档 + 自定义宽高；应用后窗口尺寸立即变化，系统显示模式不变 |
-| V2-5 | 启动模式 | 启动即安全模式；「进入完全模式」需确认；重启后回到安全模式；切回安全模式时三个危险开关一起复位 |
-| V2-6 | 设置功能 | 外观 / 采样 / 启动模式 / 内核组件 / 审计五组设置均可用，确定后立即生效 |
+| V2-1 | Opacity applies to controls, not the window | At 75% the window behind does not shine through; buttons, inputs and top bar fade, tables and charts stay 88–92% white |
+| V2-2 | Resource page detail | Four overview cards + per logical core bars (4-column grid) + physical/committed bars + cache / paged / non-paged + process / thread / handle + uptime |
+| V2-3 | Right-click process details | Both the context menu and double-click open the dialog; 18 fields, "copy all" works |
+| V2-4 | Resolution adjustment | Settings → display: UI scale 100/110/125, four window presets, custom width and height; applies immediately, display mode untouched |
+| V2-5 | Startup mode | Starts safe; "enter full mode" requires confirmation; restart returns to safe mode |
+| V2-6 | Settings | Five groups (appearance / sampling / startup mode / kernel component / audit) all functional and applied immediately |
 
-### 7.2 阶段 1：应用瞄准镜
+### 7.2 Stage 1: crosshair picker
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-7 | 透明准星覆盖层 | 点「应用瞄准镜」出现跨屏覆盖层：压暗 + 准星 + 信息卡 + 顶部提示 |
-| V2-8 | 拾取链路正确 | 卡片显示的标题 / 类名 / PID / 进程名 / 路径 / 完整性级别与任务管理器一致 |
-| V2-9 | UWP 代理回溯 | 瞄准 UWP 窗口时标注「已从 ApplicationFrameHost 代理解析」并给出真实宿主 PID |
-| V2-10 | Esc / 右键取消 | 取消后覆盖层消失，状态栏提示「已取消应用瞄准镜」 |
-| V2-11 | 只选中不动作 | 左键确认后仅选中 PID 并弹只读信息框，审计日志无危险动作记录 |
+| V2-7 | Transparent crosshair overlay | Overlay dims the screen, draws crosshair, info card and top hint |
+| V2-8 | Correct picking chain | Title / class / PID / process name / path / integrity match Task Manager |
+| V2-9 | UWP proxy resolution | Targeting a UWP window is labelled "resolved from ApplicationFrameHost" with the real host PID |
+| V2-10 | Esc / right click cancels | Overlay disappears, status bar says "crosshair cancelled" |
+| V2-11 | Selection only | Left click selects the PID and shows a read-only box; no dangerous audit records |
 
-### 7.3 阶段 2：降低完整性级别
+### 7.3 Stage 2: integrity downgrade
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-12 | 只降不升 | 目标级别列表只包含比当前低的级别；高完整性进程看不到「高/系统/受保护」选项 |
-| V2-13 | 真实降级成功 | 对高完整性记事本降级到「低」，审计 `integrity-downgrade` 记录 `from=高 to=低`，结果对话框「操作完成」 |
-| V2-14 | 拒绝范围 | 对自身、PID 0/4、系统关键、PPL 进程操作时弹「已拒绝」并记录 `integrity-refused` |
-| V2-15 | SeDebugPrivilege 前提 | 未启用时提示先启用，不静默失败 |
-| V2-16 | 失败可见错误 | 失败弹窗含 `GetLastError` 与 `NTSTATUS` 文本 |
+| V2-12 | Downgrade only | Target list contains only lower levels; high-integrity processes cannot pick high/system/protected |
+| V2-13 | Real downgrade succeeds | Downgrading a high-integrity Notepad to low logs `integrity-downgrade from=high to=low` |
+| V2-14 | Refusal scope | Own process, PID 0/4, critical and PPL processes report "refused" and log `integrity-refused` |
+| V2-15 | SeDebugPrivilege prerequisite | Prompts to enable it first instead of failing silently |
+| V2-16 | Errors visible | Failure dialog contains both `GetLastError` and `NTSTATUS` text |
 
-### 7.4 阶段 3：删除主程序
+### 7.4 Stage 3: delete main image
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-17 | Windows 保护目录拒绝 | 对 `C:\Windows\System32\notepad.exe` 操作 → 「目标是 Windows 系统目录下的文件，拒绝删除」，审计 `image-delete-refused` |
-| V2-18 | 前缀路径拒绝 | `\\?\C:\...` / `\\.\C:\...` 形式路径被拒绝（冒烟测试覆盖） |
-| V2-19 | 三级退路 | 可删文件走 `FileDispositionInformationEx`；占用时退到重启后删除并在结果中说明 |
-| V2-20 | 二次确认含风险 | 确认框显示路径、PID、执行顺序与风险说明 |
+| V2-17 | Windows protected directory refused | `C:\Windows\System32\notepad.exe` → "target is inside the Windows directory, deletion refused", audit `image-delete-refused` |
+| V2-18 | Prefixed paths refused | `\\?\C:\...` and `\\.\C:\...` are rejected (covered by the smoke test) |
+| V2-19 | Three fallbacks | Deletable files use `FileDispositionInformationEx`; locked ones fall back to delete-on-reboot and say so |
+| V2-20 | Confirmation shows risks | Dialog shows path, PID, execution order and risk notes |
 
-### 7.5 阶段 4：Ring 0 结束进程（可选）
+### 7.5 Stage 4: Ring 0 termination (optional)
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-21 | 驱动默认不加载 | 未部署时内核卡片「状态：不可用（未部署）」，Ring 0 菜单项灰显并提示「未找到 SudoNativeCore.sys」 |
-| V2-22 | 三步开启 | 完全模式 + 允许内核组件 + 部署确认缺一不可，缺哪一步就在提示里说明 |
-| V2-23 | IOCTL 白名单 | 驱动只处理 0x800（按 PID 结束）与 0x801（能力查询），其余返回 `STATUS_INVALID_DEVICE_REQUEST` |
-| V2-24 | 驱动内二次校验 | `PsLookupProcessByProcessId` → 拒绝 PID 0/4、PPL、关键镜像名 → `ZwTerminateProcess`，返回 `NTSTATUS` |
-| V2-25 | 限制提示 | 内核卡片显示本机测试签名 / Secure Boot / HVCI 状态 |
-| V2-26 | 无越界能力 | 驱动源码无任意内存读写、无隐藏进程、无 PatchGuard/DSE 绕过 |
+| V2-21 | Driver not loaded by default | Without deployment the card reads "unavailable (not deployed)" and the Ring 0 item is greyed with "SudoNativeCore.sys not found" |
+| V2-22 | Three-step enabling | Full mode + allow kernel component + deploy confirmation; whichever is missing is named in the hint |
+| V2-23 | IOCTL whitelist | Only 0x800 (terminate) and 0x801 (capabilities); anything else returns `STATUS_INVALID_DEVICE_REQUEST` |
+| V2-24 | In-driver validation | `PsLookupProcessByProcessId` → refuse PID 0/4, PPL, critical image names → `ZwTerminateProcess`, returning `NTSTATUS` |
+| V2-25 | Limit hints | The card shows test signing / Secure Boot / HVCI state |
+| V2-26 | No out-of-scope capability | Driver source has no arbitrary memory access, no hiding, no PatchGuard/DSE bypass |
 
-### 7.6 安全与外观
+### 7.6 Safety and appearance
 
-| 编号 | 验收点 | 判定方式 |
+| ID | Check | How to verify |
 | --- | --- | --- |
-| V2-27 | 四项动作入口齐全 | 工具栏「危险操作」菜单与右键菜单都含瞄准镜 / 降低完整性 / 删除主程序 / Ring 0 结束进程 / 查看详情 |
-| V2-28 | 红色描边与默认禁用 | 安全模式下危险项灰显；完全模式下未勾选的项仍灰显，按钮为红描边 |
-| V2-29 | 审计操作名 | `integrity-downgrade`、`integrity-refused`、`image-delete`、`image-delete-refused`、`kernel-terminate`、`kernel-terminate-refused`、`mode-change`、`kernel-enable`、`kernel-disable` |
-| V2-30 | 外观不变 | 浅色、蓝青主题、无 Emoji，默认控件不透明度 75% |
+| V2-27 | All four action entry points | Toolbar danger menu and context menu both contain crosshair / integrity / image delete / Ring 0 terminate / details |
+| V2-28 | Red outline and default disabled | Safe mode greys everything dangerous; unselected items stay grey in full mode |
+| V2-29 | Audit action names | `integrity-downgrade`, `integrity-refused`, `image-delete`, `image-delete-refused`, `kernel-terminate`, `kernel-terminate-refused`, `mode-change`, `kernel-enable`, `kernel-disable` |
+| V2-30 | Appearance unchanged | Light blue-cyan theme, no emoji, default control opacity 75% |
 
-## 8. 实测记录
+## 8. Measured records
 
-| 项目 | 结果 |
+| Item | Result |
 | --- | --- |
-| `build.bat` 一键构建（定位 Qt → vcvars64 → CMake → MSBuild → windeployqt） | 通过，产物 `build\bin\Release\SudoNative.exe` |
-| `ctest -C Release`（`sn_smoke`，含真实结束受控子进程 + 审计回读） | 27 项全部 OK |
-| 主页 / 进程页 / 系统调试 / 实验性 / 网络 / 内存Hook与驱动 六页渲染 | 均已实机截图核对，数据为真实值 |
-| 单实例 | 二次启动的进程立即退出（exit 0），首实例保留 |
-| 表格列宽与长路径显示 | 已改为显式列宽 + 主列 Stretch，避免被压成省略号 |
+| `build.bat` one-command build | Passed; output `build\bin\Release\SudoNative.exe` |
+| `ctest -C Release` (`sn_smoke`, including a real terminate of a controlled child process plus audit read-back) | 27/27 OK |
+| Rendering of home / process / system debug / experimental / network / HookDriver pages | Verified with real screenshots, real data |
+| Single instance | Second launch exits immediately (exit 0), first instance stays |
+| Column widths and long paths | Explicit widths plus a stretching main column, no ellipsis cramping |
 
-### V2 实测记录（2026-12-31，Windows 10 Pro 19044.1682 / i5-4460 / 1280×768）
+### V2 record (2026-12-31, Windows 10 Pro 19044.1682 / i5-4460 / 1280×768)
 
-| 项目 | 结果 |
+| Item | Result |
 | --- | --- |
-| Release 构建（VS 2022 + Qt 6.8.3 msvc2022_64） | 通过；本机无 WDK，配置阶段按预期打印「跳过内核驱动构建」 |
-| `SnSmoke.exe` 冒烟测试 | 42 项全部通过（含 V2 的 NTSTATUS 文本、完整性 SID、保护目录、瞄准镜解析、内核路径、资源采样、设置路径） |
-| 主页 / 资源 / 进程 / 内存Hook与驱动 四页截图 | 已实机截图核对，资源页含 4 核占用条与内存细分 |
-| 设置对话框 | 已实机截图；五组设置与滚动内容正常，下拉框显示与分辨率下拉可用 |
-| 显示与分辨率对话框 | 已实机截图；显示「1280×768 / DPI 96 / 缩放 100%」，界面缩放与窗口预设可选 |
-| 应用瞄准镜 | 已实机截图：覆盖层、准星、信息卡、顶部提示齐全；真实左键按「先下后上」确认；Esc 取消后状态栏提示 |
-| 进入完全模式 | 已实机截图：确认框列出四条约束；进入后模式 chip 变「完全模式」，横幅出现「切换为安全模式」 |
-| 危险操作菜单门控 | 安全模式全灰；完全模式下未勾选的项仍灰，勾选后对应项可用 |
-| 降低完整性级别（真实执行） | 对高完整性记事本降级到「低」成功，审计 `integrity-downgrade` 记录 `from=高 to=低` |
-| 删除主程序（拒绝路径） | 对 `notepad.exe` 弹出「目标是 Windows 系统目录下的文件，拒绝删除」，审计 `image-delete-refused` |
-| Ring 0 结束进程（无驱动） | 弹「内核组件未就绪或策略未开放」+「未找到 SudoNativeCore.sys」，不误执行 |
-| 进程详细信息 | 已实机截图，18 项字段 + 复制全部可用 |
-| 修复项 | 保护进程判定原用 `ProtectionLevel != 0`，在 Win10 19044 上未保护进程返回 `0xFFFFFFFE` 会误判为 PPL；改为只看 `PS_PROTECTION` 低 3 位并排除哨兵值 |
-| 修复项 | 瞄准镜原先「只要收到左键抬起」就确认，会出现未点击自动确认；改为必须「先按下再抬起」并加 350ms 起始宽限期 |
-| 驱动状态 | 源码已写完；本机无 WDK（`Windows Kits\10\Include\10.0.19041.0` 无 `km`），未编译、未加载，相关流程按「不可用」分支验证 |
+| Release build (VS 2022 + Qt 6.8.3 msvc2022_64) | Passed; no WDK on that machine, configure printed "skipping kernel driver build" as designed |
+| `SnSmoke.exe` | 42/42 passed (NTSTATUS text, integrity SIDs, protected directories, crosshair resolution, kernel paths, resource sampling, settings paths) |
+| Home / resource / process / HookDriver screenshots | Verified on the real machine; the resource page showed four core bars and the memory breakdown |
+| Settings dialog | Screenshotted; five groups and scroll content fine, combo boxes and resolution list usable |
+| Display and resolution dialog | Screenshotted; shows 1280×768 / DPI 96 / scale 100% |
+| Crosshair picker | Screenshotted; overlay, crosshair, info card and hint all present; real left-click confirm; Esc cancels with a status message |
+| Entering full mode | Screenshotted; confirmation lists four constraints; the mode chip changes and the banner offers safe mode |
+| Danger menu gating | All grey in safe mode; unselected items stay grey in full mode |
+| Integrity downgrade (real) | High-integrity Notepad downgraded to low; audit `integrity-downgrade from=high to=low` |
+| Image delete (refused path) | `notepad.exe` → "target is inside the Windows directory, deletion refused", audit `image-delete-refused` |
+| Ring 0 terminate (no driver) | Reports "kernel component not ready or policy not enabled" and "SudoNativeCore.sys not found"; nothing executed |
+| Process details | Screenshotted, 18 fields plus "copy all" |
+| Fix | Protected-process detection used `ProtectionLevel != 0`, which misjudged unprotected processes returning `0xFFFFFFFE` on Win10 19044; now only the low 3 bits of `PS_PROTECTION` are used, with sentinel exclusion |
+| Fix | The crosshair used to confirm on any left-button-up event, auto-confirming without a click; it now requires press-then-release with a 350 ms grace period |
+| Driver state | Source complete; no WDK on that machine, so it was not compiled or loaded, and the flows were verified through the "unavailable" branch |
 
+### V2.1 (0.2.1-alpha) record
 
-## V2.1（0.2.1-alpha）验收记录
-
-| 编号 | 项 | 结果 | 说明 |
+| ID | Item | Result | Notes |
 | --- | --- | --- | --- |
-| V21-1 | 启动页 | 通过 | 520×300 蓝青渐变，显示名称 / 版本 / 当前步骤，约 0.7 秒后进入启动向导 |
-| V21-2 | 启动向导：分辨率 | 通过 | 界面缩放 100/110/125、窗口预设 5 档、当前显示器与 DPI 显示；窗口尺寸会被压回屏幕可用区域（1280×768 实机验证） |
-| V21-3 | 启动向导：模式 | 通过 | 保护模式默认选中；非管理员时完全模式不可选；完全模式不写 INI，仅本次运行有效 |
-| V21-4 | 暗色主题 | 通过 | 顶栏「暗色 / 浅色」与设置 → 主题；启动向导、主窗口、资源页卡片、十六进制视图均正确反色 |
-| V21-5 | 资源细分 CPU | 通过 | 总占用卡 + 4 逻辑核占用条 + 采样口径说明 |
-| V21-6 | 资源细分 GPU | 通过 | DXGI 读到 Intel HD 4600 与 Microsoft Basic Render Driver，显存预算 2.0 GB / 3.6 GB，按 LUID 去重 |
-| V21-7 | 资源细分 内存 / 磁盘 / 网络 | 通过 | 三条子页各自独立卡片与说明，采样节拍与主表一致 |
-| V21-8 | 十六进制编辑器 | 通过 | 打开 SudoNative.exe（688128 字节）按 16 字节/行显示；偏移跳转、搜索、编辑内存副本、保存副本均可用 |
-| V21-9 | 完全模式统一放开 | 通过 | 进入完全模式后四项危险能力全部可用，设置页三项开关变为只读状态展示 |
-| V21-10 | 完全模式自动加载驱动 | 通过（受限） | 驱动文件存在时自动注册启动；本机无 WDK 未编译 sys，实际只走到「未找到 SudoNativeCore.sys」提示并记审计 |
-| V21-11 | 瞄准镜命中自身 | 通过（逻辑修复） | 命中本进程窗口时沿 Z 序向下取真实顶层窗口；无目标时提示「只有 SudoNative 自己的窗口」 |
-| V21-12 | 冒烟测试 | 通过 | SnSmoke 42 项全通过 |
+| V21-1 | Splash screen | Passed | 520×300 blue-cyan gradient with name / version / step, about 0.7 s |
+| V21-2 | Startup wizard: resolution | Passed | UI scale 100/110/125, five window presets, monitor and DPI shown; size clamped to the available area (1280×768 verified) |
+| V21-3 | Startup wizard: mode | Passed | Protected selected by default; full mode unavailable when not elevated; full mode never persisted |
+| V21-4 | Dark theme | Passed | Top-bar toggle and settings; wizard, main window, resource cards and hex view all invert correctly |
+| V21-5 | Resource CPU split | Passed | Total card + four logical core bars + measurement notes |
+| V21-6 | Resource GPU split | Passed | DXGI reported Intel HD 4600 and Microsoft Basic Render Driver, budgets 2.0 / 3.6 GB, de-duplicated by LUID |
+| V21-7 | Resource memory / disk / network | Passed | Independent cards and notes per sub-page, same sampling cadence as the main table |
+| V21-8 | Hex editor | Passed | Opened SudoNative.exe (688 128 bytes) at 16 bytes per row; jumps, search, in-memory edit and save-copy all worked |
+| V21-9 | Full mode unlocks everything | Passed | The four danger capabilities become available; the three switches turn into read-only status |
+| V21-10 | Full mode auto-loads the driver | Passed (limited) | Auto-registers when the `.sys` exists; without the WDK it stopped at "SudoNativeCore.sys not found" and logged it |
+| V21-11 | Crosshair hitting itself | Passed (logic fix) | Walks down the Z order to the real top-level window; reports when only SudoNative's own windows are under the cursor |
+| V21-12 | Smoke test | Passed | SnSmoke 42/42 |
 
-边界（明确不做）：令牌劫持式提权到 SYSTEM / TrustedInstaller；取消自身进程 / PID 0/4 / 受保护进程 /
-系统关键进程 / Windows 保护目录的硬性拒绝；实验性页不做任何实际注入与测试。
+Boundaries (explicitly not done): token-hijack escalation to SYSTEM / TrustedInstaller; removing the hard
+refusals for own process / PID 0/4 / protected processes / critical processes / Windows protected
+directories; real injection or testing on the stability page.
 
-## V2.2 修正验收（0.2.1-alpha）
+### V2.2 (0.2.1-alpha) record
 
-| 编号 | 项目 | 结果 | 说明 |
+| ID | Item | Result | Notes |
 | --- | --- | --- | --- |
-| V22-1 | 暗色补全输入框 / 列表 / 滚动区 / 单选 / 禁用态 | 通过 | 实机截图，字体与视图均为深底浅字 |
-| V22-2 | 暗色下状态 chip 对比度 | 通过 | ChipOk / ChipWarn / ChipDanger / ChipMuted 单独配色 |
-| V22-3 | 主页详细信息 | 通过 | 屏幕/DPI、系统目录、安装时间、提交内存、虚拟空间、页大小、频率 |
-| V22-4 | 资源页折线图 | 通过 | CPU / 内存 / 磁盘读写 / 网络收发 / 显存用量，120 点 |
-| V22-5 | GPU 适配器去重 | 通过 | 实机 3 条降为 2 条 |
-| V22-6 | 窗口不超出屏幕 | 通过 | 1280×768 下客户区 1278×695，可见 1280×729 |
-| V22-7 | 去管理员横幅 | 通过 | 顶栏仅权限 chip + 模式 chip + 菜单 |
-| V22-8 | 进程表信息量 | 通过 | 25 列，含会话 / 保护 / GDI / USER / 峰值工作集 / 虚拟大小 / 页错误 / 优先级 / 文件说明 / 公司 |
-| V22-9 | 进程详情形 | 通过 | 23 项字段 |
-| V22-10 | 内存枚举 / 读取 / 修改 | 通过 | 961 个区域、16 KB 十六进制视图、写入二次确认 + 审计；保护模式下禁用 |
-| V22-11 | 冒烟测试 | 通过 | SnSmoke 42 项全通过 |
-| V22-12 | 抓包 / 驱动管理 | 未实现 | 下一阶段，本轮未放开 |
+| V22-1 | Dark inputs / lists / scroll areas / radio / disabled states | Passed | Screenshotted, dark surfaces with light text |
+| V22-2 | Status chip contrast in dark mode | Passed | Separate palettes for ChipOk / ChipWarn / ChipDanger / ChipMuted |
+| V22-3 | Home page detail | Passed | Screen / DPI, system directory, install date, committed memory, virtual space, page size, frequency |
+| V22-4 | Resource line charts | Passed | CPU / memory / disk read-write / network send-receive / video memory, 120 points |
+| V22-5 | GPU adapter de-duplication | Passed | Three entries reduced to two on the real machine |
+| V22-6 | Window fits the screen | Passed | Client 1278×695, visible 1280×729 at 1280×768 |
+| V22-7 | Administrator banner removed | Passed | Top bar keeps only privilege chip, mode chip and menu |
+| V22-8 | Process table density | Passed | 25 columns incl. session / protection / GDI / USER / peak working set / virtual size / page faults / priority / file description / company |
+| V22-9 | Process detail rows | Passed | 23 fields |
+| V22-10 | Memory enumerate / read / modify | Passed | 961 regions, 16 KB hex view, confirmation plus audit on write; disabled in protected mode |
+| V22-11 | Smoke test | Passed | SnSmoke 42/42 |
+| V22-12 | Capture / driver management | Not implemented then | Delivered later as SnCapture / SnFlow / SnStable drivers plus the driver cards |
 
-## V3.1 验收记录（0.3.1-Assessment）
+## 9. V3.1 acceptance (0.3.1-Assessment)
 
-实测环境：Windows 10 Pro 19044.1682、i5-4460、1280×768、Qt 6.8.3 msvc2022_64、MSVC 2022、
-WDK 10.0.22621（装在非系统盘）。
+Verification environment: Windows 10 Pro 19044.1682, i5-4460, 1280×768, Qt 6.8.3 msvc2022_64,
+MSVC 2022, WDK 10.0.22621 installed on a non-system drive.
 
-| 编号 | 项目 | 结果 | 说明 |
+| ID | Check | Result | Notes |
 | --- | --- | --- | --- |
-| V31-1 | 概览条改折线图 | 通过 | CPU / 内存 / 存储占用由进度条改成 60 点折线 + 面积渐变；`page_0.png` 核对 |
-| V31-2 | 稳定性页文字不再被压缩 | 通过 | 参数区改两行网格，驱动卡片说明按字体度量给足行数，整页套滚动区；`page_8.png` 核对 |
-| V31-3 | 文件提权默认不递归 | 通过 | 「递归处理子项」默认不勾，递归上限 5000 个对象、不跟随目录联接，操作在后台线程执行，界面不假死 |
-| V31-4 | 窗口缩略图按需显示、可关闭 | 通过 | 默认收起（列表占满高度），点「缩略图」展开，点「×」收起；`page_7.png`（收起）与 `page_7_thumbs.png`（展开）核对 |
-| V31-5 | 选中窗口不再闪退 | 通过 | 旧代码把 `HBITMAP` 当像素指针喂给 `QImage`，一选中就 AV；改为 `CreateDIBSection` 像素缓冲 + `PrintWindow` / 屏幕区域兜底 |
-| V31-6 | 进程页折叠树 | 通过 | 分类行通栏；PID 列宽按字体度量算（实测 95 px），不再被折成省略号 |
-| V31-7 | 启动顺序 | 通过 | 启动菜单 → 启动页 → 主界面 |
-| V31-8 | Release 构建 | 通过 | `SudoNative` / `SnSmoke` / `SnUiSmoke` 0 error |
-| V31-9 | 核心冒烟 | 通过 | `SnSmoke` 全部通过 |
-| V31-10 | 界面冒烟 | 通过 | 9 个页面逐页渲染；缩略图展开 / 收起断言通过；「全部页面通过」 |
+| V31-1 | Overview band uses line charts | Passed | CPU / memory / storage occupancy are 60-sample polylines with gradient fill instead of progress bars; `page_0.png` verified |
+| V31-2 | Stability page text no longer clipped | Passed | Parameter row moved to a two-row grid, driver card descriptions get a font-metric minimum height, whole page scrolls; `page_8.png` verified |
+| V31-3 | File privilege is non-recursive by default | Passed | "Recurse into children" checkbox unchecked by default, capped at 5000 objects, reparse points not followed, work runs on a worker thread so the UI cannot freeze |
+| V31-4 | Window thumbnails are on demand | Passed | Strip collapsed by default (list keeps full height), opened with the "Thumbnails" button, closable with "×"; `page_7.png` (closed) and `page_7_thumbs.png` (open) verified |
+| V31-5 | No crash when selecting a window | Passed | The old code fed an `HBITMAP` to `QImage` as a pixel pointer and crashed on every selection; now a `CreateDIBSection` surface is used, with `PrintWindow` and screen-region fallback |
+| V31-6 | Process page is a collapsible tree | Passed | Category rows span the full row; PID column width computed from font metrics (95 px measured) |
+| V31-7 | Startup order | Passed | startup menu → splash → main window |
+| V31-8 | Release build | Passed | 0 errors for `SudoNative`, `SnSmoke`, `SnUiSmoke` |
+| V31-9 | Core smoke test | Passed | All `SnSmoke` checks green |
+| V31-10 | UI smoke test | Passed | All nine pages rendered; thumbnail toggle open/close assertions pass; "all pages passed" |
 
-已知限制（本版本）：
+Known limits at this version:
 
-- 内核驱动未签名：64 位 Windows 需开测试签名（`bcdedit / set testsigning on`）才能加载，
-  否则 `StartService` 返回 577。
-- GPU 页显示的是**本进程**显存用量，不是整机占用。
-- 拒绝 `PrintWindow` 且屏幕不可读的窗口显示「不可抓取」占位，不给黑图。
+- Kernel drivers are unsigned: on 64-bit Windows they only load in test-signing mode
+  (`bcdedit / set testsigning on`), otherwise `StartService` fails with error 577.
+- The GPU page reports **this process's** video memory usage, not whole-machine usage.
+- Windows that refuse `PrintWindow` and are not drawable on screen show a "cannot capture" placeholder
+  instead of a black rectangle.

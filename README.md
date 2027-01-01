@@ -1,150 +1,180 @@
-# SudoNative（Sn）
+# SudoNative (Sn)
 
-SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit）工具箱：
-观察系统（进程、线程、句柄、内存、驱动、网络、注册表、窗口），并在**显式确认**之后做真实处置。
+> English (default) · 中文: [README.zh.md](README.zh.md)
 
-**当前版本：`0.3.1-Assessment`**（Copyright © 2026-2027 Creative Gears）
+SudoNative is a native Windows ARK (anti-rootkit) toolbox written in C++17 / Win32 / Qt 6.
+It observes the system (processes, threads, handles, memory, drivers, network, registry, windows)
+and performs real actions only after **explicit confirmation**.
 
-> 仅用于学术交流、系统诊断、经授权的软件调试；禁止反作弊绕过、未授权注入、外挂开发。
-> 详见 [Docs/WARNING.md](Docs/WARNING.md) 与 [Docs/LEGAL.md](Docs/LEGAL.md)。
-> English: [README.en.md](README.en.md)
+**Current version: `0.3.1-Assessment`** (Copyright © 2026-2027 Creative Gears)
 
-## 启动流程
+> Intended for academic exchange, system diagnostics and authorized software debugging only.
+> Anti-cheat bypass, unauthorized injection and cheat development are prohibited.
+> See [Docs/WARNING.md](Docs/WARNING.md) and [Docs/LEGAL.md](Docs/LEGAL.md).
 
-`使用警告（首次）` → `启动菜单`（界面缩放 / 窗口尺寸 / 主题 / 保护模式 or 完全模式）→ `启动页（约 0.7s）` → `主界面`
+## Startup flow
 
-- 启动菜单每次都问，选择只对本次运行生效；完全模式不写配置，重启回到保护模式。
-- 保护模式 = 只读；完全模式 = 放开本机处置能力（仍需确认框）。
+`usage warning (first run)` → `startup menu` (UI scale / window size / theme / protected or full mode)
+→ `splash (~0.7 s)` → `main window`
 
-## 页面能力
+- The startup menu appears on every launch; the choice applies to the current run only.
+  Full mode is never persisted, so a restart always returns to protected mode.
+- Protected mode = read-only. Full mode = local remediation capabilities unlocked
+  (every action still shows a confirmation dialog).
 
-### 主页
+## Pages
 
-- 顶部「本机概览」合一视图：CPU / 内存 / 存储占用为**折线趋势图**（60 点），磁盘 I/O、网络吞吐、
-  进程 / 线程 / 句柄并排；1 秒自动刷新，也可「立即刷新」。
-- 三列卡片：系统（OS / 版本 / 架构 / 计算机名 / 用户 / 屏幕与 DPI / 系统目录 / 安装时间）、
-  硬件（CPU 型号与核心、物理内存与提交量、页大小、频率、运行时间、启动时间）、
-  网络适配器（链路速率与类型）、权限与安全（权限状态、完整性级别、SeDebugPrivilege、运行模式、毛玻璃后端）。
+### Home
 
-### 资源
+- A single "machine overview" band on top: CPU / memory / storage occupancy rendered as
+  **line charts** (60 samples), side by side with disk I/O, network throughput and
+  process / thread / handle counts; refreshed every second, plus a manual "Refresh now".
+- Three columns of cards: system (OS, version, architecture, computer name, user, screen & DPI,
+  system directory, install date), hardware (CPU model and cores, physical and committed memory,
+  page size, frequency, uptime, boot time), network adapters (link speed and type),
+  privilege & security (privilege state, integrity level, SeDebugPrivilege, run mode, glass backend).
 
-5 个子页：CPU（总占用 + 逐逻辑核，各带折线）、GPU（DXGI 显存预算 / 用量，按 LUID 去重）、
-内存（物理 / 提交 / 缓存 / 分页池）、磁盘（读写吞吐与明细，`IOCTL_DISK_PERFORMANCE`）、
-网络（收发速率与口径说明）。每页各自套滚动区，小屏不越界。
+### Resources
 
-### 进程
+Five sub-pages: CPU (total plus per logical core, each with its own trend line),
+GPU (DXGI video-memory budget / usage, de-duplicated by LUID),
+memory (physical / committed / cache / paged pools), disk (read-write throughput and detail via
+`IOCTL_DISK_PERFORMANCE`), network (throughput and measurement notes).
+Every sub-page has its own scroll area so small screens never overflow.
 
-- **折叠分类树**：系统 / 活跃 / 前台 / 后台 / 运行 / 挂起 分组行横跨整列，展开才是明细行；
-  PID 列宽按字体度量动态计算（含缩进与分支箭头），不会被折成省略号。
-- 25 列：PID、PPID、父进程名、进程名、路径、命令行、架构、会话、完整性、保护、用户名、启动时间、
-  CPU、工作集、私有字节、线程、句柄、GDI / USER、优先级、文件说明、公司、**数字签名**等。
-- 1 / 2 / 5 秒采样、暂停刷新保留历史、搜索与排序、保留选中 PID 与滚动位置。
-- 进程详情：CPU / 磁盘（具体卷）/ 内存 / 网络 / 令牌 / 模块 / PEB 多页签（详见系统调试与 HookDriver 页）。
+### Processes
 
-### 系统调试
+- **Collapsible category tree**: system / active / foreground / background / running / suspended.
+  Group rows span the whole row; children appear when expanded. The PID column width is computed from
+  font metrics (indentation and branch arrows included), so it is never elided.
+- 25 columns: PID, PPID, parent name, name, path, command line, architecture, session, integrity,
+  protection, user, start time, CPU, working set, private bytes, threads, handles, GDI / USER,
+  priority, file description, company, **digital signature** and more.
+- 1 / 2 / 5 s sampling, pause without losing history, search and sort, selected PID and scroll
+  position preserved across refreshes.
+- Process details: CPU / disk (which volume) / memory / network / token / modules / PEB tabs.
 
-- **持续调试会话**：把 `DebugActiveProcess` 与 `WaitForDebugEvent` 放在同一后台线程，
-  可附加 / 分离，读线程寄存器、设 Dr0–Dr3 硬件断点；不再是"只画界面"的占位页。
-- **内核模块与类型**：`EnumDeviceDrivers` 枚举内核模块，按驱动 / 类型分类显示。
-- **WMI 系统监控**：`ROOT\CIMV2` 查询操作系统、处理器、内存条、磁盘属性。
-- **ETW 会话**：`QueryAllTracesW` 列出活动跟踪会话。
+### System debug
 
-### 编辑器
+- **Persistent debug session**: `DebugActiveProcess` and `WaitForDebugEvent` run on the same worker
+  thread, so attach / detach actually works; read thread registers and set Dr0–Dr3 hardware breakpoints.
+- **Kernel modules and types**: `EnumDeviceDrivers` results grouped by driver / type.
+- **WMI monitoring**: `ROOT\CIMV2` queries for OS, processor, memory modules and disk properties.
+- **ETW sessions**: `QueryAllTracesW` lists active trace sessions.
 
-页签：`Hex` / `文件查看` / `文件校验` / `文件数字签名` / `常规文本编辑器`。
+### Editor
 
-- Hex 视图（`UI/HexEditView`，`QAbstractScrollArea` 自绘）：**原地编辑**，点选字节直接敲两位十六进制即改，
-  `Tab` 在十六进制区 / ASCII 区切换，`Esc` 撤销当前字节；改动字节**黄色加粗**标出，
-  `保存并重载` 写回并立即回读校验，差异数如实报告；另有 `保存副本…`、`跳到模块`、`查找下一个`。
-- 文件校验：MD5 / SHA-1 / SHA-256；文件数字签名：读 Authenticode 签名者与时间戳。
+Tabs: `Hex` / `file viewer` / `file checksum` / `file signature` / `plain text editor`.
 
-### 网络
+- The hex view (`UI/HexEditView`, a self-painted `QAbstractScrollArea`) supports **in-place editing**:
+  select a byte and type two hex digits, `Tab` switches between hex and ASCII panes, `Esc` reverts the
+  current byte. Modified bytes are highlighted in **bold yellow**; `Save and reload` writes them back and
+  immediately re-reads the page for verification, reporting the exact number of bytes that did not stick.
+  Also: `Save copy…`, `Jump to module`, `Find next`.
+- File checksum: MD5 / SHA-1 / SHA-256. File signature: Authenticode signer and timestamp.
 
-连接表（协议 / 本地 / 远端 / 状态 / PID / 进程）、**包详细信息**（五元组 + 所属进程 + 镜像路径）、
-ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 缓存（`DnsGetCacheDataTable`）、
-活主机 ICMP（`IcmpSendEcho`：往返时间 / TTL）、连接快照采集。
-内核侧另有 `SnCapture.sys`（WFP 抓包）与 `SnFlow.sys`（按协议 + 目标端口阻断）。
+### Network
 
-### 内核 / 驱动（HookDriver 页）
+Connection table (protocol / local / remote / state / PID / process), **packet details**
+(5-tuple plus owning process and image path), ARP cache (`GetIpNetTable2`, IPv4 + IPv6),
+DNS cache (`DnsGetCacheDataTable`), live-host ICMP (`IcmpSendEcho`: RTT / TTL),
+and snapshot-based connection capture. Kernel side: `SnCapture.sys` (WFP capture) and
+`SnFlow.sys` (block by protocol + destination port).
 
-- `SudoNativeCore.sys`：白名单内核接口（按 PID 结束进程、MSR 读写、频率快照、内核删除文件）。
-- `SnStable.sys`：内核压力源（非分页池批量分配 / 自旋锁竞争）。
-- `SnCapture.sys` / `SnFlow.sys`：抓包与流量改写。
-- 每个驱动卡片显示「已就位 / 未注册 / 运行中」，提供真实「部署驱动 / 卸载驱动」。
-- 受测试签名、Secure Boot、HVCI 约束；界面显示本机这三项状态，失败给 `GetLastError` 与 `NTSTATUS`。
+### Kernel / drivers (HookDriver)
 
-### 小工具
+- `SudoNativeCore.sys`: whitelisted kernel interface (terminate by PID, MSR read/write, frequency
+  snapshot, kernel file delete).
+- `SnStable.sys`: kernel stress sources (non-paged pool churn, spin-lock contention).
+- `SnCapture.sys` / `SnFlow.sys`: capture and flow rewriting.
+- Each driver card reports "present / not registered / running" and offers real deploy / uninstall.
+- Everything is subject to test signing, Secure Boot and HVCI; the UI shows those three machine states
+  and reports `GetLastError` plus `NTSTATUS` on failure.
 
-- **窗口管理**：枚举顶层窗口（HWND / PID / 进程 / 标题 / 类名 / 状态 / 位置）、窗口类信息、窗口属性、
-  `SetWinEventHook` 事件监听、切换到该窗口 / 最小化 / 恢复 / 关闭。
-  **缩略图默认收起**（不挤占列表），点右上角「缩略图」才逐个异步抓真截图，可随时关掉。
-- **右键菜单管理**：读 `ContextMenuHandlers`，按 CLSID 屏蔽 / 恢复。
-- **注册表管理**：从根目录浏览，支持修改键值、新建 / 删除、搜索、导出 `.reg`。
-- **文件提权**：对任意文件 / 文件夹取所有权、补「当前用户完全控制」ACE、删拒绝 ACE；
-  **默认只处理当前对象**，递归需显式勾选（上限 5000 个对象，不跟随目录联接），操作在后台线程执行，
-  界面不假死；另有「以指定身份启动新程序」（UAC / 当前用户 / 指定账号）。
+### Tools
 
-### 稳定性（旧称实验性）
+- **Window management**: enumerate top-level windows (HWND / PID / process / title / class / state /
+  rect), window class info, window properties, `SetWinEventHook` event listening,
+  focus / minimize / restore / close.
+  **Thumbnails are collapsed by default** so the list keeps its height; click "Thumbnails" to capture
+  real screenshots asynchronously, and close the strip whenever you want.
+- **Context menu management**: read `ContextMenuHandlers`, block / restore by CLSID.
+- **Registry**: browse from the root, edit values, create / delete, search, export `.reg`.
+- **File privileges**: take ownership of any file or folder, add a "current user = full control" ACE,
+  remove deny ACEs. **Only the selected object is processed by default**; recursion must be enabled
+  explicitly (capped at 5000 objects, reparse points are not followed) and runs on a worker thread so the
+  UI never freezes. Also "launch a new program as" (UAC / current user / named account).
 
-- **压力源与驱动**：`SnStable.sys` 内核池压测（时长 / 块数 / 块大小）与自旋锁竞争压测，参数区两行网格，
-  文字不再被挤扁；下方是三个驱动的部署 / 卸载卡片与操作日志。
-- **行星齿轮变速箱**：经 `SudoNativeCore.sys` 的白名单 MSR 通道读写 `IA32_PERF_CTL` / `IA32_HWP_REQUEST`，
-  以内核身份调高或调低系统时钟，写入前有警告确认，随时可恢复默认。
+### Stability (formerly "experimental")
 
-## 权限与安全
+- **Stress sources and drivers**: `SnStable.sys` kernel pool stress (duration / chunks / chunk size) and
+  spin-lock contention stress; parameters sit on a two-row grid so labels and buttons are never clipped.
+  Below: deploy / uninstall cards for the three drivers plus an operation log.
+- **Planetary gearbox**: read/write `IA32_PERF_CTL` / `IA32_HWP_REQUEST` through the whitelisted MSR
+  channel of `SudoNativeCore.sys` to raise or lower the system clock as kernel identity; a warning
+  confirmation precedes every write, and defaults can be restored at any time.
 
-1. manifest 为 `asInvoker`，启动不强制 UAC；普通权限即可查看基础信息。
-2. 保护模式（只读）下所有处置按钮禁用；完全模式才放开，且每个动作仍有确认框。
-3. **只有"安全模式 / 保护模式"才是只读**，新功能默认做成可操作。
-4. 每个动作写审计日志（时间、操作、PID、路径、结果、错误码），不含密码与令牌。
-5. 硬性拒绝：自身进程、PID 0 / 4、系统关键进程、受保护进程（PPL）、Windows 保护目录。
+## Privilege and safety
 
-## 明确不做
+1. The manifest is `asInvoker`; no forced UAC at startup. Basic information is visible without elevation.
+2. Protected mode (read-only) disables every remediation button; full mode unlocks them, each still
+   behind a confirmation dialog.
+3. **Only safe / protected mode is read-only**; new features are operable by default.
+4. Every action is written to the audit log (time, operation, PID, path, result, error code) —
+   never passwords or tokens.
+5. Hard refusals: the tool's own process, PID 0 / 4, critical system processes, protected processes (PPL)
+   and Windows protected directories.
 
-任意内核内存读写、隐藏进程 / 隐藏驱动、绕过 PatchGuard 与 DSE、对抗安全软件、
-令牌劫持式提权到 SYSTEM / TrustedInstaller、远程 shell、修改系统显示模式。
+## Out of scope
 
-## 构建
+Arbitrary kernel memory read/write, process or driver hiding, PatchGuard / DSE bypass,
+fighting security products, token-hijack escalation to SYSTEM / TrustedInstaller, remote shells,
+and changing the Windows display mode.
+
+## Build
 
 ```bat
-:: 配置（需 Qt 6.8.3 msvc2022_64）
+:: configure (Qt 6.8.3 msvc2022_64 required)
 "E:\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 17 2022" -A x64 ^
     -DCMAKE_PREFIX_PATH=D:\Qt_Famework\6.8.3\msvc2022_64
-:: 构建
+:: build
 "E:\CMake\bin\cmake.exe" --build build --config Release --target SudoNative SnSmoke SnUiSmoke
 ```
 
-- 产物：`build\bin\Release\SudoNative.exe`（驱动在 `build\bin\Release\kernel\`）。
-- 要求：Windows 10 1809+ / 11 x64、MSVC 2022、CMake 3.21+、Qt 6.8.3 `msvc2022_64`；
-  驱动另需 WDK（未装则跳过驱动构建，主程序照常可用）。
-- 冒烟：`SnSmoke.exe`（核心逻辑）与 `SnUiSmoke.exe -o build\ui_real`（9 个页面逐页渲染 + 截图）。
-- 详细步骤见 [Docs/BUILD.md](Docs/BUILD.md)，验收项见 [Docs/ACCEPTANCE.md](Docs/ACCEPTANCE.md)。
+- Output: `build\bin\Release\SudoNative.exe` (drivers land in `build\bin\Release\kernel\`).
+- Requirements: Windows 10 1809+ / 11 x64, MSVC 2022, CMake 3.21+, Qt 6.8.3 `msvc2022_64`.
+  Drivers additionally need the WDK; without it the driver targets are skipped and the app still builds.
+- Smoke tests: `SnSmoke.exe` (core logic) and `SnUiSmoke.exe -o build\ui_real`
+  (renders all nine pages and saves screenshots).
+- Details in [BUILD.md](Docs/BUILD.md); acceptance list in [ACCEPTANCE.md](Docs/ACCEPTANCE.md).
 
-## 目录
+## Layout
 
 ```
-Core/        进程 / 内存 / 网络 / 注册表 / 驱动 / 调试 / 监控等原生能力
-UI/          Qt 页面、自绘控件（ChartWidget / Sparkline / HexEditView）、主题、对话框
-Driver/      可选内核组件：SudoNativeCore、SnStable、SnFlow、SnCapture
-Docs/        需求、警告、法律、第三方许可、构建、内核、验收（中英双语）
-Tests/       SnSmoke（核心）与 SnUiSmoke（界面）
-res/         manifest、图标（icon.ico）、版本资源
+Core/        native capabilities: process / memory / network / registry / driver / debug / monitoring
+UI/          Qt pages, custom widgets (ChartWidget / Sparkline / HexEditView), theme, dialogs
+Driver/      optional kernel components: SudoNativeCore, SnStable, SnFlow, SnCapture
+Docs/        requirements, warning, legal, third-party notices, build, kernel, acceptance
+             (English is the default: `X.md`; Chinese counterparts: `X.zh.md`)
+Tests/       SnSmoke (core) and SnUiSmoke (UI)
+res/         manifest, icon (icon.ico), version resources
 ```
 
-## 技术要点
+## Technical notes
 
-- C++17 + Win32 + Qt 6 Widgets（LGPLv3，动态链接，见 [Docs/THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md)）。
-- 采样在独立线程；无权限的数据显示「拒绝访问」，绝不伪造 0。
-- 表格用模型 / 视图虚拟化；进程页是 `QTreeView` + 自定义分组模型。
-- 主题：浅色 `#F5F7FA` / 暗色 `#0B1120`，主色 `#2563EB → #06B6D4`，危险 `#DC2626`；
-  圆角 10px，行高 27px，无 Emoji。
-- 毛玻璃：Win11 请求 DWM Mica + 圆角；Win10 降级为不透明浅色主题。
+- C++17 + Win32 + Qt 6 Widgets (LGPLv3, dynamically linked — see [THIRD_PARTY_NOTICES.md](Docs/THIRD_PARTY_NOTICES.md)).
+- Sampling happens on dedicated threads; data that cannot be read shows "access denied" and is never
+  faked as zero.
+- Tables are model/view virtualized; the process page is a `QTreeView` with a custom grouping model.
+- Theme: light `#F5F7FA` / dark `#0B1120`, accent `#2563EB → #06B6D4`, danger `#DC2626`;
+  10 px radii, 27 px rows, no emoji.
+- Glass: DWM Mica with rounded corners on Windows 11; an opaque light theme on Windows 10.
 
-## 版本
+## Versions
 
-| 版本 | 主题 |
+| Version | Theme |
 | --- | --- |
-| 0.1.0-alpha | 最高权限任务管理器 + Qt 6 外壳 |
-| 0.2.0-alpha | 分阶段放开用户态危险能力；Ring 0 结束进程做成可选内核组件 |
-| 0.2.1-alpha | 启动向导、暗色主题、资源页细分、十六进制编辑器、内存编辑 |
-| 0.3.1-Assessment | ARK 化：折叠进程树、窗口管理、注册表、文件提权、系统调试会话、内核模块 / WMI / ETW、概览折线图 |
+| 0.1.0-alpha | Highest-privilege task manager with a Qt 6 shell |
+| 0.2.0-alpha | Staged user-mode danger capabilities; Ring 0 terminate as an optional kernel component |
+| 0.2.1-alpha | Startup wizard, dark theme, resource sub-pages, hex editor, memory editing |
+| 0.3.1-Assessment | ARK work: collapsible process tree, window manager, registry, file privileges, real debug sessions, kernel modules / WMI / ETW, overview line charts |
