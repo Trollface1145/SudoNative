@@ -91,12 +91,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $packageDir 'SudoNativeCore.sys'))) 
 Write-Host '[2/4] 压缩'
 if (-not (Test-Path -LiteralPath $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
 
-$files = Get-ChildItem -LiteralPath $packageDir -File | Sort-Object Name
+$sumsPath = Join-Path $packageDir 'SHA256SUMS.txt'
+if (Test-Path -LiteralPath $sumsPath) { Remove-Item -LiteralPath $sumsPath -Force }
+# 清单自身不参与自己的哈希（否则第二次打包会把上一版的 SHA256SUMS.txt 算进去）
+$files = Get-ChildItem -LiteralPath $packageDir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
 $sums = foreach ($file in $files) {
     $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     '{0}  {1}' -f $hash, $file.Name
 }
-$sumsPath = Join-Path $packageDir 'SHA256SUMS.txt'
 $sums | Set-Content -LiteralPath $sumsPath -Encoding ASCII
 
 $zipName = 'SudoNativeCore-' + $Version + '-testsigned-x64.zip'
