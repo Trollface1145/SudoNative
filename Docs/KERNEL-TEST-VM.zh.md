@@ -50,6 +50,12 @@ bcdedit /set testsigning on
 # 重启 —— 桌面右下角必须出现「测试模式」水印
 ```
 
+先在主机上打成自带运行库的绿色包，再整包拷进去——只拷 `SudoNative.exe` 必然报 `MSVCP140.dll`、`Qt6Core.dll` 缺失，因为客户机里没装 Qt 运行库和 VC++ 运行库：
+
+```powershell
+.\Tools\Make-AppBundle.ps1      # 生成 deploy\SudoNative-<版本>-win64-test.zip，内含 Qt + VC 运行库 + 驱动
+```
+
 然后把程序和驱动包拷进去（共享文件夹、ISO 或 `Copy-VMFile`）：
 
 ```powershell
