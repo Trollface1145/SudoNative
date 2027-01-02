@@ -68,6 +68,8 @@ powershell -ExecutionPolicy Bypass -File .\Install-Driver.ps1 -EnableTestSigning
 powershell -ExecutionPolicy Bypass -File .\Install-Driver.ps1 -AppDir "C:\Program Files\SudoNative" -Start
 ```
 
+每个参数、结果行与退出码见 [`Tools/Deploy/README.zh.md`](../Tools/Deploy/README.zh.md)。
+
 `-AppDir` 必须是 `SudoNative.exe` 所在目录：主程序只在 exe 同目录和 `exe\kernel\` 两处找驱动，
 所以文件会被放到 `<AppDir>\kernel\SudoNativeCore.sys`，并注册为 SCM 内核服务 `SudoNativeCore`
 （demand 启动）——服务名和路径与主程序「部署内核组件」用的是同一个。

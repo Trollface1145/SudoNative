@@ -76,6 +76,9 @@ powershell -ExecutionPolicy Bypass -File .\Install-Driver.ps1 -EnableTestSigning
 powershell -ExecutionPolicy Bypass -File .\Install-Driver.ps1 -AppDir "C:\Program Files\SudoNative" -Start
 ```
 
+Every parameter, result line and exit code is documented in
+[`Tools/Deploy/README.md`](../Tools/Deploy/README.md).
+
 `-AppDir` must be the folder that contains `SudoNative.exe`: the app only looks for the driver next
 to the executable and in `exe\kernel\`, so the file is copied to `<AppDir>\kernel\SudoNativeCore.sys`
 and registered as the SCM kernel service `SudoNativeCore` (demand start), which is the same service
