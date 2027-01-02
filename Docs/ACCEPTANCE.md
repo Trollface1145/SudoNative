@@ -318,3 +318,39 @@ Known limits at this stage:
 - Deploying the ABI 4 driver needs a signed `SudoNativeCore.sys`; while the ABI 3 driver is loaded the
   Ring 0 terminate path answers `内核组件不支持创建时间校验（ABI 低于 4）` and does not terminate anything.
 
+## 13. Why Ring 0 terminate still reported an error (2027-01-02)
+
+Symptom: processes that Task Manager can end made SudoNative answer "access denied", and the Ring 0 menu
+item only produced a bare `IOCTL_SN_TERMINATE_PROCESS 失败`, with no way to tell protection lock, PID reuse
+and a real failure apart.
+
+| Root cause | Location | Fix |
+| --- | --- | --- |
+| The normal path was user-mode only: no `SeDebugPrivilege`, no Ring 0 fallback | `Core/ProcessActions.cpp` | Enable `SeDebugPrivilege` on demand (the same prerequisite Task Manager uses) and auto-escalate to Ring 0 when user mode is denied and the kernel is available: `terminateWithFallback()` |
+| The driver returned the NTSTATUS as the IRP status, so `DeviceIoControl` just failed | `Driver/SudoNativeCore/SudoNativeCore.c` | The IRP always completes with `STATUS_SUCCESS`; the result travels in `Status/VerifyFlags/PidReused`, so user mode can classify it |
+| Target exit code was set to `STATUS_ACCESS_DENIED` | same | Now `STATUS_SUCCESS` (exit code 0), so WER no longer records the kill as a crash |
+| Success was reported without confirming the exit | same | `KeWaitForSingleObject` confirms the signaled state for up to 1 s; otherwise `STATUS_TIMEOUT(0x102)` |
+| Only `PsIsProtectedProcess` was checked, PPL-light was missed | same | Both checks, `SN_VERIFY_PROTECTED(0x8)` set on a hit, UI classifies it as "protection locked" |
+| Capabilities omitted `SN_CAP_TERMINATE_VERIFY` although ABI is 4 | same + `Public.h` | Bit 0x10 added |
+| Without elevation the creation time was unreadable, so Ring 0 refused outright ("driver loaded but useless") | `UI/ProcessPage.cpp` | Resolve create time and image name through the read-only kernel enumeration first; still refuse when unknown, never a bare PID |
+| `dwm.exe` was hard-blocked as a critical image | `Core/ProcessActions.cpp` | Removed from the hard-coded list (Task Manager ends it; the desktop just rebuilds); real bluescreen images remain covered by `IsProcessCritical` and the rest of the list |
+
+| ID | Check | Result | Notes |
+| --- | --- | --- | --- |
+| DI2-1 | Escalation only on "access denied" | Passed | Admission denial, PID reuse and already-exited never escalate; `SnSmoke` verifies the user-mode path with a self-spawned `cmd.exe` child and `channel=用户态`, so Ring 0 is not used unnecessarily |
+| DI2-2 | Kernel identity lookup never fakes data | Passed | With no driver loaded `kernelProcessIdentity()` returns false; the smoke asserts "no fabricated creation time while unloaded" |
+| DI2-3 | `dwm.exe` no longer hard-blocked | Passed | Protection-rule cases: `dwm.exe` yields an empty reason while `lsass.exe`, PID 4 and self are still refused |
+| DI2-4 | Driver rebuilt and re-signed | Passed | `SudoNativeCore.sys` 16656 B, `signtool verify /pa` succeeds, `deploy\driver` regenerated from the new binary |
+| DI2-5 | Both smoke tests | Passed | `SnSmoke` all green (0 failures); `SnUiSmoke -light` covers all 15 pages with working grouped navigation |
+
+Known limits at this stage:
+
+- The Ring 0 terminate path is only "compiles + signed + service can be created"; the driver was **never
+  actually loaded on this machine** (red line: experimental kernel code goes to the VMware VM only). The
+  `KeWaitForSingleObject` confirmation and the `STATUS_TIMEOUT` branch are implemented per documentation and
+  were not re-verified on the host.
+- PPL and PPL-light targets are still refused, with no bypass offered; that matches Task Manager and is not a
+  capability gap.
+- Tests only end child processes they spawned themselves; no system or third-party process was killed to
+  verify this change.
+

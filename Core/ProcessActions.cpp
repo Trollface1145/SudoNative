@@ -1,5 +1,8 @@
 #include "Core/ProcessActions.h"
 
+#include "Core/KernelLink.h"
+#include "Core/Privilege.h"
+
 #include <QCoreApplication>
 #include <QHash>
 #include <QSet>
@@ -30,9 +33,9 @@ const QStringList& criticalNameList()
         QStringLiteral("services.exe"),
         QStringLiteral("lsass.exe"),
         QStringLiteral("lsaiso.exe"),
-        // 桌面窗口管理器：结束它会让整个桌面会话重建（全屏黑一下、所有窗口重绘），
-        // 观感上等同于“SudoNative 自己退出了”，因此按关键进程拦下。
-        QStringLiteral("dwm.exe"),
+        // 这里只放“结束即蓝屏”的镜像。曾经把 dwm.exe 也写死进来，结果是任务管理器能结束它、
+        // SudoNative 却报“系统关键进程，拒绝”，被当成工具能力不足；dwm 结束只会让桌面重建，
+        // 真会蓝屏的镜像本来就有 IsProcessCritical 标记兜底。
     };
     return names;
 }
@@ -119,8 +122,22 @@ ActionResult blockedResult(const QString& message)
     ActionResult result;
     result.status = TerminateStatus::Blocked;
     result.errorCode = ERROR_ACCESS_DENIED;
+    result.channel = QStringLiteral("准入规则");
     result.message = message;
     return result;
+}
+
+// 任务管理器能结束 SYSTEM 进程的前提是“已提权 + SeDebugPrivilege 已启用”。
+// 这里做同样的准备：只尝试启用已有特权，不提权、不伪造身份；令牌里没有就继续，
+// 由 OpenProcess 如实报“拒绝访问”，再由上层决定是否升级到 Ring 0。
+void ensureDebugPrivilegeOnce()
+{
+    static const bool attempted = [] {
+        QString error;
+        enableDebugPrivilege(&error); // 失败不阻断：调用方按真实错误码分类
+        return true;
+    }();
+    Q_UNUSED(attempted);
 }
 
 } // namespace
@@ -340,8 +357,11 @@ bool isProcessCritical(quint32 pid)
 ActionResult terminateIdentity(const ProcessIdentity& identity, quint32 selfPid)
 {
     ActionResult result;
+    result.channel = QStringLiteral("用户态");
     const quint32 pid = identity.pid;
     const quint32 self = selfPid != 0 ? selfPid : quint32(GetCurrentProcessId());
+
+    ensureDebugPrivilegeOnce();
 
     if (pid == 0 || pid == 4)
         return blockedResult(QStringLiteral("PID %1 不可结束。").arg(pid));
@@ -459,6 +479,77 @@ ActionResult terminateIdentity(const ProcessIdentity& identity, quint32 selfPid)
         result.message = QStringLiteral("等待进程退出失败：%1").arg(win32ErrorText(result.errorCode));
     }
     CloseHandle(process);
+    return result;
+}
+
+ActionResult terminateWithFallback(const ProcessIdentity& identity, quint32 selfPid, bool kernelAllowed)
+{
+    ActionResult result = terminateIdentity(identity, selfPid);
+
+    const bool denied = result.status == TerminateStatus::AccessDenied
+                        || (!result.ok && result.errorCode == ERROR_ACCESS_DENIED);
+    if (!denied)
+        return result;
+
+    if (!kernelAllowed) {
+        result.message += QStringLiteral(
+            "\n\n内核通道不可用（内核组件未加载或策略未开放），本次只用用户态尝试。"
+            "要让这类目标可结束，需要部署并启动 SudoNativeCore，或提升自身权限后重启。");
+        return result;
+    }
+
+    // 升级到 Ring 0：仍然先认人。非提权时可能读不到创建时间，就从内核枚举视图里取。
+    ProcessIdentity target = identity;
+    if (target.createTimeQuad <= 0 || target.imageName.isEmpty()) {
+        qint64 kernelCreateTime = 0;
+        QString kernelName;
+        if (kernelProcessIdentity(target.pid, &kernelCreateTime, &kernelName)) {
+            if (target.createTimeQuad <= 0)
+                target.createTimeQuad = kernelCreateTime;
+            if (target.imageName.isEmpty())
+                target.imageName = kernelName;
+        }
+    }
+    if (target.createTimeQuad <= 0) {
+        result.message += QStringLiteral(
+            "\n\n内核通道也未动手：拿不到 PID %1 的创建时间，无法核对身份，"
+            "按红线绝不裸按 PID 终止。")
+                             .arg(target.pid);
+        return result;
+    }
+
+    KernelTerminateTarget request;
+    request.pid = target.pid;
+    request.createTimeQuad = target.createTimeQuad;
+    request.imageName = target.imageName;
+
+    const KernelAction action = kernelTerminateProcess(request);
+
+    result.channel = QStringLiteral("用户态 → 内核 Ring 0");
+    result.ntstatus = action.ntstatus;
+    result.errorCode = action.win32Error;
+    result.createTimeQuad = target.createTimeQuad;
+    result.message = QStringLiteral("用户态：%1\n内核通道：%2").arg(result.message, action.message);
+
+    if (action.ok) {
+        result.ok = true;
+        result.status = TerminateStatus::Terminated;
+        return result;
+    }
+    if ((action.verifyFlags & 0x4u) != 0 || action.win32Error == ERROR_INVALID_PARAMETER) {
+        result.status = TerminateStatus::PidReused;
+        return result;
+    }
+    if (action.win32Error == ERROR_ACCESS_DENIED) {
+        result.status = TerminateStatus::AccessDenied;
+        return result;
+    }
+    if (action.win32Error == ERROR_TIMEOUT) {
+        result.ok = false;
+        result.status = TerminateStatus::Failed;
+        return result;
+    }
+    result.status = TerminateStatus::Failed;
     return result;
 }
 

@@ -29,6 +29,7 @@ struct KernelAction {
     bool ok = false;
     unsigned long win32Error = 0;
     long ntstatus = 0;
+    unsigned long verifyFlags = 0;   // 终止类 IOCTL 的核对标记（见 Public.h 的 SN_VERIFY_*）
     QString message;
 };
 
@@ -52,6 +53,11 @@ struct KernelTerminateTarget {
 };
 
 KernelAction kernelTerminateProcess(const KernelTerminateTarget& target);
+
+// 只读：向内核对某个 PID 的身份（创建时间 + 映像短名）。
+// 用途：非提权时 OpenProcess 拿不到 SYSTEM 进程的创建时间，Ring 0 通道必须有身份才能动手，
+// 于是改从内核枚举视图里取——这仍然是“先认人再动手”，不是裸按 PID。
+bool kernelProcessIdentity(quint32 pid, qint64* createTimeQuad, QString* imageName);
 
 // ---------------- 内核态进程枚举（只读，影子对比的内核视图） ----------------
 struct KernelProcessEntry {

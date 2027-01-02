@@ -308,3 +308,35 @@ WDK 10.0.22621（装在非系统盘）。
 - ABI 4 驱动要真正部署需要已签名的 `SudoNativeCore.sys`；当前加载的是 ABI 3 驱动时，Ring 0 结束会返回
   `内核组件不支持创建时间校验（ABI 低于 4）`，并且不执行任何终止。
 
+## 13. Ring 0 结束进程为什么还会报错（2027-01-02）
+
+现象：任务管理器能结束的进程，SudoNative 报「拒绝访问」；走 Ring 0 菜单又只弹一句
+`IOCTL_SN_TERMINATE_PROCESS 失败`，看不出是保护锁定、PID 复用还是真失败。
+
+| 根因 | 位置 | 修法 |
+| --- | --- | --- |
+| 常规结束只有用户态一条道，从不启用 `SeDebugPrivilege`，也没有 Ring 0 回退 | `Core/ProcessActions.cpp` | 先按需启用 `SeDebugPrivilege`（与任务管理器同一前提），被「拒绝访问」挡住且内核可用时自动升级 Ring 0：`terminateWithFallback()` |
+| 驱动把 NTSTATUS 当 IRP 状态返回，`DeviceIoControl` 直接 FALSE | `Driver/SudoNativeCore/SudoNativeCore.c` | IRP 一律 `STATUS_SUCCESS`，结果放响应体 `Status/VerifyFlags/PidReused`，用户态才能分类 |
+| 目标退出码被写成 `STATUS_ACCESS_DENIED` | 同上 | 改用 `STATUS_SUCCESS`（退出码 0），不再被 WER 记成异常崩溃 |
+| 终止后不等目标真的退出就报成功 | 同上 | `KeWaitForSingleObject` 最多等 1 秒确认 signaled，超时如实返回 `STATUS_TIMEOUT(0x102)` |
+| 只查 `PsIsProtectedProcess`，漏掉 PPL 轻量级 | 同上 | 同时查 `PsIsProtectedProcessLight`，命中置 `SN_VERIFY_PROTECTED(0x8)`，界面归类为「保护锁定」 |
+| 能力位漏报 `SN_CAP_TERMINATE_VERIFY`，与 ABI 4 自相矛盾 | 同上 + `Public.h` | 补上 0x10 |
+| 非提权时读不到创建时间，Ring 0 直接拒绝（“有驱动也用不了”） | `UI/ProcessPage.cpp` | 先用只读 IOCTL 枚举按 PID 取创建时间与映像名，取到才动手；取不到仍拒绝，绝不裸按 PID |
+| 硬编码把 `dwm.exe` 当系统关键进程拦下 | `Core/ProcessActions.cpp` | 从硬编码名单移除（任务管理器能结束它，结束只会让桌面重建）；真正会蓝屏的镜像由 `IsProcessCritical` 与其余名单兜底 |
+
+| ID | 检查项 | 结果 | 说明 |
+| --- | --- | --- | --- |
+| DI2-1 | 通道回退只在「拒绝访问」时升级 | 通过 | 准入拒绝、PID 已复用、已退出都不升级；`SnSmoke` 用自己拉起的 `cmd.exe` 子进程验证走用户态且 `channel=用户态`，没有误用 Ring 0 |
+| DI2-2 | 内核身份查询不伪造 | 通过 | 驱动未加载时 `kernelProcessIdentity()` 返回 false，`SnSmoke` 断言「未加载时不伪造创建时间」 |
+| DI2-3 | dwm 不再被硬拦 | 通过 | 保护规则用例：`dwm.exe` 返回空原因；`lsass.exe` / PID 4 / 自身仍拒绝 |
+| DI2-4 | 驱动重编 + 重签 | 通过 | `SudoNativeCore.sys` 16656 B，`signtool verify /pa` 成功；部署包 `deploy\driver` 已按新驱动重新生成 |
+| DI2-5 | 双冒烟 | 通过 | `SnSmoke` 全部通过（0 失败），`SnUiSmoke -light` 15 页全覆盖、分组导航正常 |
+
+本节已知限制：
+
+- Ring 0 终止路径只做到「编译通过 + 签名 + 服务可创建」，**从未在本机真正加载驱动**（红线：实验性内核代码
+  只进 VMware 虚拟机）。因此 `KeWaitForSingleObject` 确认退出、`STATUS_TIMEOUT` 分支属于按文档实现、
+  未在实体机复测。
+- PPL 与 PPL 轻量级目标仍然拒绝，且不提供任何绕过手段；这与任务管理器的表现一致，不是能力缺口。
+- 测试只结束自己拉起的子进程；没有、也不会为了验证去结束系统进程或第三方进程。
+

@@ -173,6 +173,25 @@ typedef struct _SN_KERNEL_USER_TIMES {
 
 #define SN_PROCESS_TIMES_CLASS 4
 #define SN_CREATE_TIME_TOLERANCE 10000000LL // 100ns × 10^7 = 1 秒
+// 终止后最多等多久确认退出（100ns）：1 秒。超过就如实返回 STATUS_TIMEOUT，
+// 不把“已下发”当成“已确认”，否则界面会出现“提示成功但进程还在”。
+#define SN_TERMINATE_CONFIRM_TIMEOUT (-10000000LL)
+
+#ifndef SN_STATUS_PROCESS_IS_TERMINATED
+#define SN_STATUS_PROCESS_IS_TERMINATED ((NTSTATUS)0xC000010A)
+#endif
+
+// 返回 0=未保护, 1=PPL, 2=PPL 轻量级。
+// PsIsProtectedProcess 只认全保护，轻量保护（不少安全软件/服务）必须另查 PsIsProtectedProcessLight，
+// 否则会一路走到 ZwTerminateProcess 才拿到一个裸 0xC0000022，界面上只能显示“拒绝访问”。
+static ULONG SnProcessProtectionLevel(PEPROCESS process)
+{
+    if (PsIsProtectedProcess(process))
+        return 1;
+    if (PsIsProtectedProcessLight(process))
+        return 2;
+    return 0;
+}
 
 // 内核态结束进程：PID 只是入口，真正认人的是“创建时间 + 映像名”。
 // 校验不通过就失败关闭（不终止），绝不在 Ring 0 裸按 PID 杀。
@@ -195,8 +214,9 @@ static NTSTATUS SnTerminateProcessChecked(PSN_TERMINATE_REQUEST request, PULONG 
     if (!NT_SUCCESS(status))
         return status;
 
-    // 受保护进程（PPL）一律拒绝，避免与内核自我保护机制冲突
-    if (PsIsProtectedProcess(process)) {
+    // 受保护进程（PPL / PPL 轻量级）一律拒绝，避免与内核自我保护机制冲突
+    if (SnProcessProtectionLevel(process) != 0) {
+        *verifyFlags |= SN_VERIFY_PROTECTED;
         ObDereferenceObject(process);
         return STATUS_ACCESS_DENIED;
     }
@@ -248,8 +268,25 @@ static NTSTATUS SnTerminateProcessChecked(PSN_TERMINATE_REQUEST request, PULONG 
     }
 
     if (NT_SUCCESS(status) && processHandle != NULL) {
-        status = ZwTerminateProcess(processHandle, STATUS_ACCESS_DENIED);
+        LARGE_INTEGER confirmTimeout;
+        NTSTATUS terminateStatus;
+
+        // 退出码用 STATUS_SUCCESS(0)：以前传 STATUS_ACCESS_DENIED 会让目标进程的退出码变成
+        // 0xC0000022，WerFault / 事件日志把这次“正常结束”记成异常崩溃，看起来像目标自己报错。
+        terminateStatus = ZwTerminateProcess(processHandle, STATUS_SUCCESS);
         ZwClose(processHandle);
+        processHandle = NULL;
+
+        if (NT_SUCCESS(terminateStatus) || terminateStatus == SN_STATUS_PROCESS_IS_TERMINATED) {
+            // “已下发”不等于“已退出”：在 Ring 0 等它变成 signaled，超时就如实报 STATUS_TIMEOUT，
+            // 避免出现“提示成功但进程窗口还在”。
+            confirmTimeout.QuadPart = SN_TERMINATE_CONFIRM_TIMEOUT;
+            status = KeWaitForSingleObject(process, Executive, KernelMode, FALSE, &confirmTimeout);
+            if (status != STATUS_SUCCESS)
+                status = STATUS_TIMEOUT;
+        } else {
+            status = terminateStatus;
+        }
     }
 
     ObDereferenceObject(process);
@@ -564,7 +601,8 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
         response->AbiVersion = SN_KERNEL_ABI_VERSION;
-        response->Capabilities = SN_CAP_TERMINATE | SN_CAP_MSR | SN_CAP_FILE_DELETE | SN_CAP_ENUM_PROCESS;
+        response->Capabilities = SN_CAP_TERMINATE | SN_CAP_MSR | SN_CAP_FILE_DELETE | SN_CAP_ENUM_PROCESS
+                                 | SN_CAP_TERMINATE_VERIFY;
         response->Reserved[0] = 0;
         response->Reserved[1] = 0;
         outputLength = sizeof(SN_INFO_RESPONSE);
@@ -698,12 +736,17 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
 
+        // IRP 层面一律成功：真正的结果（含 PID 已复用 / 目标受保护 / 未确认退出）
+        // 全部放在 response->Status 与 VerifyFlags 里回传。
+        // 以前把 NTSTATUS 直接当 IoStatus.Status，DeviceIoControl 会返回 FALSE，
+        // 用户态在解析响应之前就退出，PidReused / 保护标记全被丢掉，只剩一句“IOCTL 失败”。
         status = SnTerminateProcessChecked(request, &terminated, &verifyFlags);
         response->Status = status;
         response->TerminatedPid = terminated;
         response->VerifyFlags = verifyFlags;
         response->PidReused = (verifyFlags & SN_VERIFY_PID_REUSED) ? 1 : 0;
         outputLength = sizeof(SN_TERMINATE_RESPONSE);
+        status = STATUS_SUCCESS;
         break;
 
     }

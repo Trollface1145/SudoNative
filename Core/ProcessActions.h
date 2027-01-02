@@ -29,6 +29,7 @@ struct ActionResult {
     long ntstatus = 0;
     quint32 exitCode = 0;
     qint64 createTimeQuad = 0;
+    QString channel;              // 实际执行的通道：用户态 / 内核 Ring 0 / 用户态 → 内核 Ring 0
     QString message;
 };
 
@@ -81,6 +82,13 @@ ActionResult terminateProcessChecked(const TerminateRequest& request);
 
 // 按身份结束：一次打开句柄 → 校验创建时间/映像名/路径 → 用同一个 HANDLE 终止 → 等退出。
 ActionResult terminateIdentity(const ProcessIdentity& identity, quint32 selfPid = 0);
+
+// 用户态优先、失败即升级到 Ring 0 的结束进程：
+// 1) 先尝试 terminateIdentity（必要时临时启用 SeDebugPrivilege，和任务管理器同一个前提）；
+// 2) 只有“拒绝访问”才升级到内核通道——准入拒绝、PID 已复用、已退出都不升级，绝不误杀；
+// 3) 内核通道同样先认人：界面里的创建时间/映像名对不上、或内核拿不到创建时间，就不动手。
+// kernelAllowed=false（内核组件未加载/策略未开放）时只走用户态，并在消息里说明原因。
+ActionResult terminateWithFallback(const ProcessIdentity& identity, quint32 selfPid, bool kernelAllowed);
 
 // 进程树结束顺序：先子后父，根进程在最后。
 QVector<quint32> buildKillOrder(const QVector<ProcessSample>& all, quint32 rootPid);

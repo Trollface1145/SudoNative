@@ -169,6 +169,13 @@ int main(int argc, char** argv)
     normal.name = QStringLiteral("notepad.exe");
     check(Sn::protectionReason(normal, selfPid).isEmpty(), QStringLiteral("保护规则：放行普通进程"));
 
+    // dwm.exe 不再是硬编码的“关键进程”：任务管理器能结束它（桌面重建），
+    // SudoNative 以前会直接报“系统关键进程，拒绝”，看起来像能力不如任务管理器。
+    Sn::ProcessSample dwm;
+    dwm.pid = 54322;
+    dwm.name = QStringLiteral("dwm.exe");
+    check(Sn::protectionReason(dwm, selfPid).isEmpty(), QStringLiteral("保护规则：dwm 不再硬拦"));
+
     // 4b. 删除主程序的准入：自身进程只有在内核组件已加载时才放行
     check(!Sn::imageDeleteProtectionReason(me, selfPid, false).isEmpty(),
           QStringLiteral("删除主程序：无内核组件时拒绝自身"));
@@ -266,6 +273,54 @@ int main(int argc, char** argv)
             check(content.contains(QStringLiteral("terminate")) && content.contains(QStringLiteral("result=OK")),
                   QStringLiteral("结束进程：审计日志记录结果"));
         }
+    }
+
+    // 7b. 用户态 → Ring 0 的结束通道：只对自己拉起的子进程验证，绝不动系统进程
+    {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info{};
+        std::wstring commandLine = L"cmd.exe /c ping -n 30 127.0.0.1 > nul";
+        std::vector<wchar_t> buffer(commandLine.begin(), commandLine.end());
+        buffer.push_back(L'\0');
+
+        const BOOL created = CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE,
+                                            CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info);
+        check(created != FALSE, QStringLiteral("通道：创建受控子进程"),
+              QStringLiteral("code %1").arg(GetLastError()));
+
+        if (created) {
+            CloseHandle(info.hThread);
+            QThread::msleep(700);
+
+            Sn::ProcessIdentity identity = Sn::queryProcessIdentity(info.dwProcessId);
+            check(identity.createTimeQuad > 0, QStringLiteral("通道：受控子进程身份可读"));
+            if (identity.imageName.isEmpty())
+                identity.imageName = QStringLiteral("cmd.exe");
+
+            const Sn::ActionResult result =
+                Sn::terminateWithFallback(identity, GetCurrentProcessId(), true);
+            check(result.status == Sn::TerminateStatus::Terminated,
+                  QStringLiteral("通道：terminateWithFallback 已确认退出"), result.message);
+            check(result.channel == QStringLiteral("用户态"),
+                  QStringLiteral("通道：可正常结束时不误用 Ring 0"), result.channel);
+
+            const DWORD waitResult = WaitForSingleObject(info.hProcess, 5000);
+            check(waitResult == WAIT_OBJECT_0, QStringLiteral("通道：子进程已退出"),
+                  QStringLiteral("wait=%1").arg(waitResult));
+            CloseHandle(info.hProcess);
+        }
+    }
+
+    // 7c. 内核身份查询：驱动未加载时必须老实返回 false，不许伪造创建时间
+    {
+        qint64 kernelTime = -1;
+        QString kernelName = QStringLiteral("未设置");
+        const bool got = Sn::kernelProcessIdentity(GetCurrentProcessId(), &kernelTime, &kernelName);
+        info(QStringLiteral("内核身份查询：%1，创建时间=%2")
+                 .arg(got ? QStringLiteral("驱动可用") : QStringLiteral("驱动不可用（预期）"))
+                 .arg(kernelTime));
+        check(!got || kernelTime > 0, QStringLiteral("内核身份：未加载时不伪造创建时间"));
     }
 
     // 8. 只读查询

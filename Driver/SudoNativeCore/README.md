@@ -58,8 +58,24 @@ The structures live in `Public.h` and must stay identical to the constants in `C
 | `IOCTL_SN_TERMINATE_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA)` |
 | `IOCTL_SN_QUERY_INFO` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_READ_DATA)` |
 | `IOCTL_SN_ENUM_PROCESS` | `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_READ_DATA)` |
-| ABI | `SN_KERNEL_ABI_VERSION = 3` |
-| Capabilities | `SN_CAP_TERMINATE = 0x1`, `SN_CAP_MSR = 0x2`, `SN_CAP_FILE_DELETE = 0x4`, `SN_CAP_ENUM_PROCESS = 0x8` |
+| ABI | `SN_KERNEL_ABI_VERSION = 4` |
+| Capabilities | `SN_CAP_TERMINATE = 0x1`, `SN_CAP_MSR = 0x2`, `SN_CAP_FILE_DELETE = 0x4`, `SN_CAP_ENUM_PROCESS = 0x8`, `SN_CAP_TERMINATE_VERIFY = 0x10` |
+
+`IOCTL_SN_TERMINATE_PROCESS` (ABI 4) runs in this order:
+
+1. `PsLookupProcessByProcessId` obtains the EPROCESS; PID 0/4 and "kill = bluescreen" image names are refused.
+2. Protection is decided with both `PsIsProtectedProcess` and `PsIsProtectedProcessLight` (PPL and PPL-light).
+   A hit sets `SN_VERIFY_PROTECTED` and returns `STATUS_ACCESS_DENIED` — that is *protection-locked*, and Task
+   Manager can only report "access denied" for the same target.
+3. The requested create time (±1 s) and image short name are checked against the EPROCESS; a mismatch sets
+   `SN_VERIFY_PID_REUSED` and nothing is terminated.
+4. `ZwTerminateProcess(handle, STATUS_SUCCESS)` — exit code 0, so WerFault does not record the kill as a crash.
+5. `KeWaitForSingleObject` confirms the process actually became signaled (up to 1 s). Confirmed means
+   `STATUS_SUCCESS`; otherwise `STATUS_TIMEOUT` (0x102) — "issued" is never reported as "confirmed".
+
+The IRP always completes with `STATUS_SUCCESS`; the real result travels in the response body's
+`Status` / `VerifyFlags` / `PidReused`, so user mode can distinguish terminated / issued-but-unconfirmed /
+protection-locked / PID-reused instead of just seeing `DeviceIoControl` fail.
 
 `IOCTL_SN_ENUM_PROCESS` walks `NtQuerySystemInformation(SystemProcessInformation)` (resolved with
 `MmGetSystemRoutineAddress`, the WDK headers do not declare it) into a caller-sized `SN_PROCESS_ENTRY`

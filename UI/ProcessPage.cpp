@@ -715,12 +715,24 @@ void ProcessPage::kernelTerminate()
         return;
     }
 
-    // Ring 0 也不裸按 PID：必须把界面里看到的创建时间 + 映像名一起下发，驱动按 EPROCESS 核对
-    const ProcessIdentity target = identityOf(*sample);
+    // Ring 0 也不裸按 PID：必须把界面里看到的创建时间 + 映像名一起下发，驱动按 EPROCESS 核对。
+    // 非提权时 OpenProcess 读不到 SYSTEM 进程的创建时间，这里改从内核枚举视图补——
+    // 仍然是“先认人再动手”，但不是裸按 PID，也不伪造 0。
+    ProcessIdentity target = identityOf(*sample);
+    if (target.createTimeQuad <= 0 || target.imageName.isEmpty()) {
+        qint64 kernelCreateTime = 0;
+        QString kernelName;
+        if (kernelProcessIdentity(target.pid, &kernelCreateTime, &kernelName)) {
+            if (target.createTimeQuad <= 0)
+                target.createTimeQuad = kernelCreateTime;
+            if (target.imageName.isEmpty())
+                target.imageName = kernelName;
+        }
+    }
     if (target.createTimeQuad <= 0) {
         const QString message =
-            QStringLiteral("无法取得 PID %1 的创建时间（可能拒绝访问），因此内核拒绝裸按 PID 终止。\n"
-                           "请改用用户态结束，或在进程表刷新后重试。")
+            QStringLiteral("无法取得 PID %1 的创建时间（用户态与内核枚举都没给出），"
+                           "按红线不裸按 PID 终止。\n请刷新进程表后重试。")
                 .arg(target.pid);
         AuditLog::instance().record(QStringLiteral("kernel-terminate-refused"), sample->pid, sample->path,
                                     false, ERROR_NOT_SUPPORTED, message);
@@ -1131,6 +1143,10 @@ void ProcessPage::killSelected(bool wholeTree)
                                .arg(report.alreadyExited());
         if (anyFailure)
             informative += QStringLiteral("真正失败 %1 个（详见下方逐节点结果与错误码）。\n").arg(report.failed());
+        if (report.accessDenied() > 0)
+            informative += QStringLiteral("其中 %1 个被拒绝访问 / 保护锁定：结束树只走用户态通道，"
+                                          "需要对单个目标用“Ring 0 结束进程”再试。\n")
+                               .arg(report.accessDenied());
         informative += QStringLiteral("审计日志：%1").arg(AuditLog::instance().filePath());
         box.setInformativeText(informative);
         box.setDetailedText(lines.join(QStringLiteral("\n\n")));
@@ -1140,7 +1156,14 @@ void ProcessPage::killSelected(bool wholeTree)
         if (report.pidReused() > 0 || report.alreadyExited() == report.nodes.size())
             clearSelectionForIdentityLoss(QStringLiteral("原进程已退出，PID 已被复用（或已不存在），已清空选中与曲线。"));
     } else {
-        const ActionResult result = terminateIdentity(target, selfPid);
+        // 用户态优先，被“拒绝访问”挡住且内核组件可用时自动升级 Ring 0。
+        // 任务管理器之所以能结束 SYSTEM 进程，是因为它已提权且启用了 SeDebugPrivilege；
+        // SudoNative 没有提权时只有内核通道能到同一个目标，这条回退必须存在。
+        const KernelStatus kernelStatus = queryKernelStatus();
+        const bool kernelAllowed =
+            m_policy.allowKernelTerminate && kernelStatus.state == KernelComponentState::Running
+            && kernelStatus.deviceOpen;
+        const ActionResult result = terminateWithFallback(target, selfPid, kernelAllowed);
         AuditLog::instance().record(QStringLiteral("terminate"), target.pid, target.imagePath, result.ok,
                                     result.errorCode, result.message);
 
@@ -1148,9 +1171,16 @@ void ProcessPage::killSelected(bool wholeTree)
         box.setWindowTitle(title);
         box.setIcon(terminateStatusIsFailure(result.status) ? QMessageBox::Warning : QMessageBox::Information);
         box.setText(QStringLiteral("%1 · %2").arg(sample->name, terminateStatusText(result.status)));
-        box.setInformativeText(QStringLiteral("PID %1（实例 %2）\n\n%3\n\n审计日志：%4")
-                                   .arg(target.pid)
-                                   .arg(target.instanceId(), result.message, AuditLog::instance().filePath()));
+        QString informative = QStringLiteral("PID %1（实例 %2）\n通道：%3\n\n%4\n\n审计日志：%5")
+                                 .arg(target.pid)
+                                 .arg(target.instanceId())
+                                 .arg(result.channel.isEmpty() ? QStringLiteral("用户态") : result.channel,
+                                      result.message, AuditLog::instance().filePath());
+        if (result.status == TerminateStatus::AccessDenied && !kernelAllowed)
+            informative += QStringLiteral(
+                "\n\n说明：没有内核通道时，结束 SYSTEM 进程依赖“以管理员运行 + SeDebugPrivilege”，"
+                "与任务管理器同一个前提；也可以在“稳定性 / 内核组件”里部署 Ring 0 后再试。");
+        box.setInformativeText(informative);
         box.addButton(QStringLiteral("关闭"), QMessageBox::AcceptRole);
         box.exec();
 

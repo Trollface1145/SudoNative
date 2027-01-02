@@ -39,6 +39,7 @@ struct SnTerminateResponse {
 constexpr ULONG kVerifyTimeOk = 0x00000001;
 constexpr ULONG kVerifyNameOk = 0x00000002;
 constexpr ULONG kVerifyPidReused = 0x00000004;
+constexpr ULONG kVerifyProtected = 0x00000008;
 
 const wchar_t* kDevicePath = L"\\\\.\\SudoNativeCore";
 const wchar_t* kServiceName = L"SudoNativeCore";
@@ -433,6 +434,7 @@ KernelAction kernelTerminateProcess(const KernelTerminateTarget& target)
     }
 
     result.ntstatus = response.Status;
+    result.verifyFlags = response.VerifyFlags;
     if (response.PidReused != 0 || (response.VerifyFlags & kVerifyPidReused) != 0) {
         result.win32Error = ERROR_INVALID_PARAMETER;
         result.message = QStringLiteral(
@@ -448,20 +450,59 @@ KernelAction kernelTerminateProcess(const KernelTerminateTarget& target)
             verified += QStringLiteral("创建时间");
         if ((response.VerifyFlags & kVerifyNameOk) != 0)
             verified += verified.isEmpty() ? QStringLiteral("映像名") : QStringLiteral(" + 映像名");
-        result.message = QStringLiteral("内核组件已终止 PID %1（已核对 %2）。")
+        result.message = QStringLiteral("Ring 0 已终止 PID %1，并确认其退出（已核对 %2）。")
                              .arg(response.TerminatedPid)
                              .arg(verified.isEmpty() ? QStringLiteral("准入白名单") : verified);
+    } else if (static_cast<quint32>(response.Status) == 0x00000102u) { // STATUS_TIMEOUT
+        result.win32Error = ERROR_TIMEOUT;
+        result.message = QStringLiteral(
+            "Ring 0 已下发终止（PID %1），但 1 秒内未确认退出：目标可能卡在内核态或正在收尾。"
+            "这不是“成功”，稍后刷新进程表核对。")
+                             .arg(response.TerminatedPid);
+    } else if (static_cast<quint32>(response.Status) == 0xC0000022u
+               && (response.VerifyFlags & kVerifyProtected) != 0) {
+        result.win32Error = ERROR_ACCESS_DENIED;
+        result.message = QStringLiteral(
+            "目标 PID %1 是受保护进程（PPL / PPL 轻量级），内核按保护策略拒绝终止。"
+            "任务管理器对同一目标同样只能报“拒绝访问”，这不是 SudoNative 的 bug，"
+            "也不提供任何绕过手段。")
+                             .arg(response.TerminatedPid);
     } else if (static_cast<quint32>(response.Status) == 0xC00000BBu) { // STATUS_NOT_SUPPORTED
         result.message =
             QStringLiteral("内核组件不支持创建时间校验（ABI 低于 4，PID %1 未终止）。"
                            "请重新构建并部署 SudoNativeCore.sys。")
                 .arg(response.TerminatedPid);
+    } else if (static_cast<quint32>(response.Status) == 0xC0000022u) {
+        result.win32Error = ERROR_ACCESS_DENIED;
+        result.message = QStringLiteral("内核返回“拒绝访问”（PID %1）：目标不可终止（系统保护或关键进程）。")
+                             .arg(response.TerminatedPid);
     } else {
         result.message = QStringLiteral("内核返回 NTSTATUS %1（PID %2）。")
                              .arg(NativeApi::ntstatusText(response.Status))
                              .arg(response.TerminatedPid);
     }
     return result;
+}
+
+bool kernelProcessIdentity(quint32 pid, qint64* createTimeQuad, QString* imageName)
+{
+    if (pid == 0)
+        return false;
+
+    const KernelProcessList list = kernelEnumerateProcesses(8192);
+    if (!list.ok)
+        return false;
+
+    for (const KernelProcessEntry& entry : list.processes) {
+        if (entry.pid != pid)
+            continue;
+        if (createTimeQuad)
+            *createTimeQuad = entry.createTimeQuad;
+        if (imageName)
+            *imageName = entry.imageName;
+        return entry.createTimeQuad != 0;
+    }
+    return false;
 }
 
 namespace {

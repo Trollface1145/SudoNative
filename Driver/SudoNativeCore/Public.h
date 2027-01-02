@@ -48,9 +48,10 @@ typedef struct _SN_TERMINATE_REQUEST {
 } SN_TERMINATE_REQUEST, *PSN_TERMINATE_REQUEST;
 
 typedef struct _SN_TERMINATE_RESPONSE {
-    LONG Status;         // NTSTATUS
+    LONG Status;         // NTSTATUS：0=已确认退出, 0x102=已下发但未确认退出
     ULONG TerminatedPid;
-    // 本次执行的校验位：bit0 创建时间已核对, bit1 映像名已核对, bit2 判定 PID 已复用
+    // 本次执行的校验位：bit0 创建时间已核对, bit1 映像名已核对, bit2 判定 PID 已复用,
+    // bit3 目标受保护（PPL 或 PPL 轻量级），内核按保护策略拒绝
     ULONG VerifyFlags;
     ULONG PidReused;     // 非 0 表示身份校验失败、未执行终止
 } SN_TERMINATE_RESPONSE, *PSN_TERMINATE_RESPONSE;
@@ -95,6 +96,8 @@ typedef struct _SN_CLOCK_RESPONSE {
 #define SN_VERIFY_TIME_OK 0x00000001
 #define SN_VERIFY_NAME_OK 0x00000002
 #define SN_VERIFY_PID_REUSED 0x00000004
+// 目标受保护（PPL / PPL 轻量级）：内核不做终止，属“保护锁定”，与任务管理器一致
+#define SN_VERIFY_PROTECTED 0x00000008
 
 
 // 变长结构：头部 8 字节 + PathLengthBytes 字节的 UTF-16 路径（不含结尾 NUL）
