@@ -48,6 +48,16 @@ SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit�
 - 每个列表页（主页、资源、进程、网络、窗口、注册表）都有 **立即刷新**：不等下一个采样周期，马上采一次；
   采样间隔下拉框按文字自适应宽度，「1 秒」不会被裁掉。
 - 进程详情：CPU / 磁盘（具体卷）/ 内存 / 网络 / 令牌 / 模块 / PEB 多页签（详见系统调试与 HookDriver 页）。
+- **选中看身份，不只看 PID**：选中键是 `{pid, createTime, imageName, instanceId}`（`instanceId` =
+  `pid-创建时间100ns`）。刷新后若同 PID 的创建时间或映像名变了，立刻清空选中与底部三张曲线，并提示
+  `原进程已退出，PID 已被复用`——绝不会把监控静默接到复用该 PID 的 `svchost.exe` 等新进程上。
+- **结束结果分 5 类，不做“成功 / 失败”二分**：`已终止` / `已退出（跳过）` / `PID 已复用（取消）` /
+  `拒绝访问 / 保护锁定` / `准入拒绝` / `真正失败`；只有 `真正失败` 才算失败，操作时目标已退出算跳过。
+- **句柄级终止 + 创建时间校验**：一次 `OpenProcess` → 校验映像/创建时间 → 用同一个 HANDLE
+  `TerminateProcess` → 等它真正退出（不再出现“提示成功但进程窗口还在”）。Ring 0 同样按身份校验：
+  IOCTL 携带创建时间 + 映像名，驱动与目标 `EPROCESS` 比对，取不到创建时间就失败关闭。
+- **结束进程树前先重采样**：执行前重新枚举整棵树、逐节点复核创建时间，已死亡节点标“已退出（跳过）”，
+  结果弹窗逐节点列出状态，而不是只报一个笼统的失败。
 
 ### 系统调试
 
@@ -83,7 +93,12 @@ ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 客户端缓存（`Get-DnsC
 
 ### 内核 / 驱动（HookDriver 页）
 
-- `SudoNativeCore.sys`：白名单内核接口（按 PID 结束进程、MSR 读写、频率快照、内核删除文件）。
+- `SudoNativeCore.sys`：白名单内核接口（带身份校验的结束进程、MSR 读写、频率快照、内核删除文件、内核进程枚举）。
+- 内核 ABI 已升到 **4**：`IOCTL_SN_TERMINATE_PROCESS` 请求为
+  `SN_TERMINATE_REQUEST{Pid, Reserved, CreateTimeQuad, ImageName[16]}`，响应带回 `VerifyFlags`
+  （创建时间已核对 / 映像名已核对 / PID 已复用）与 `PidReused`；驱动读不到目标创建时间就返回
+  `STATUS_NOT_SUPPORTED` 并拒绝终止，旧客户端无法退化成“杀掉现在占用该 PID 的任意进程”。
+  能力位 `SN_CAP_TERMINATE_VERIFY`（0x10）用于宣告该能力。
 - `SnStable.sys`：内核压力源（非分页池批量分配 / 自旋锁竞争）。
 - `SnCapture.sys` / `SnFlow.sys`：抓包与流量改写。
 - 每个驱动卡片显示「已就位 / 未注册 / 运行中」，提供真实「部署驱动 / 卸载驱动」。

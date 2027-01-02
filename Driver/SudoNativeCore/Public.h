@@ -40,13 +40,21 @@
 typedef struct _SN_TERMINATE_REQUEST {
     ULONG Pid;
     ULONG Reserved;
+    // 进程创建时间（100ns since 1601）。0 = 不校验（兼容旧客户端）。
+    // 非 0 时必须与目标 EPROCESS 的创建时间一致，否则视为“PID 已复用”并拒绝终止。
+    ULONGLONG CreateTimeQuad;
+    // 映像短名（最多 15 字符 + 结尾 0），空串 = 不校验
+    CHAR ImageName[16];
 } SN_TERMINATE_REQUEST, *PSN_TERMINATE_REQUEST;
 
 typedef struct _SN_TERMINATE_RESPONSE {
     LONG Status;         // NTSTATUS
     ULONG TerminatedPid;
-    ULONG Reserved;
+    // 本次执行的校验位：bit0 创建时间已核对, bit1 映像名已核对, bit2 判定 PID 已复用
+    ULONG VerifyFlags;
+    ULONG PidReused;     // 非 0 表示身份校验失败、未执行终止
 } SN_TERMINATE_RESPONSE, *PSN_TERMINATE_RESPONSE;
+
 
 typedef struct _SN_INFO_RESPONSE {
     ULONG AbiVersion;
@@ -76,11 +84,18 @@ typedef struct _SN_CLOCK_RESPONSE {
     ULONGLONG MaxNonTurboRatio; // 0x198[15:8] 对应的当前倍频上限参考
 } SN_CLOCK_RESPONSE, *PSN_CLOCK_RESPONSE;
 
-#define SN_KERNEL_ABI_VERSION 3
+#define SN_KERNEL_ABI_VERSION 4
 #define SN_CAP_TERMINATE 0x00000001
 #define SN_CAP_MSR 0x00000002
 #define SN_CAP_FILE_DELETE 0x00000004
 #define SN_CAP_ENUM_PROCESS 0x00000008
+// ABI 4 起：终止前按创建时间 + 映像名核对身份（Ring 0 不再裸按 PID 杀）
+#define SN_CAP_TERMINATE_VERIFY 0x00000010
+
+#define SN_VERIFY_TIME_OK 0x00000001
+#define SN_VERIFY_NAME_OK 0x00000002
+#define SN_VERIFY_PID_REUSED 0x00000004
+
 
 // 变长结构：头部 8 字节 + PathLengthBytes 字节的 UTF-16 路径（不含结尾 NUL）
 typedef struct _SN_FILE_DELETE_REQUEST {

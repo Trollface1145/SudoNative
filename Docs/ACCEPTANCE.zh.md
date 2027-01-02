@@ -283,3 +283,28 @@ WDK 10.0.22621（装在非系统盘）。
   每个上限都写进 notes。
 - 规则按设计只告警，完全没有自动处置路径。
 
+## 12. 进程身份与结束语义（2027-01-02）
+
+选中、结束、结束树三处都改成“不信任裸 PID”：选中键是 `{pid, 创建时间(100ns), 映像名, instanceId}`，
+结束结果分 `已终止 / 已退出（跳过）/ PID 已复用（取消）/ 拒绝访问 · 保护锁定 / 准入拒绝 / 真正失败`，
+只有 `真正失败` 计入失败。
+
+| ID | 检查项 | 结果 | 说明 |
+| --- | --- | --- | --- |
+| DI-1 | 实例键带创建时间 | 通过 | `ProcessSample::startTimeQuad`（100ns since 1601）由 `GetProcessTimes` 填充；`ProcessIdentity::instanceId()` = `pid-创建时间100ns` |
+| DI-2 | PID 复用清空选中与曲线 | 通过 | `SnUiSmoke` 用同一个 PID 777、两种创建时间注入两次：第二次后 `selectedPid()==0`，状态栏出现 `原进程已退出，PID 已被复用`，监控不会接到新进程上 |
+| DI-3 | 瞬态缺失不误判退出 | 通过 | 单帧缺失只显示 `等待采样…`，连续两帧缺失才丢弃身份 |
+| DI-4 | 句柄级终止 + 创建时间校验 | 通过 | 一次 `OpenProcess(PROCESS_TERMINATE|QUERY_LIMITED|SYNCHRONIZE)` → 比对 `GetProcessTimes` 与映像路径/名字 → 同一个 HANDLE 上 `TerminateProcess` → 等 5 秒确认退出 |
+| DI-5 | 状态分类 | 通过 | `SnSmoke` 第 28 节：改创建时间 → `PID 已复用（取消）` 且目标仍活着；改映像名 → 同样取消；结束自身 → `准入拒绝`；目标已退出 → `已退出（跳过）` 且 `terminateStatusIsFailure()` 为 false |
+| DI-6 | 结束树前重采样整棵树 | 通过 | `terminateTreeChecked()` 用 Toolhelp 重新枚举子树、逐节点复核创建时间，已死节点标 `已退出（跳过）`，结果逐节点返回 |
+| DI-7 | 树结果弹窗逐节点列出 | 通过 | 弹窗正文是状态汇总，详细区逐条列出 `名称（PID）· 状态` 与每个节点的具体消息 |
+| DI-8 | Ring 0 终止按身份校验 | 编译通过 / Ring 0 未复测 | ABI 4 请求携带 `CreateTimeQuad + ImageName[16]`，驱动与 `EPROCESS` 比对（`ZwQueryInformationProcess(ProcessTimes)` + `PsGetProcessImageFileName`），读不到创建时间就 `STATUS_NOT_SUPPORTED` 失败关闭。本机仍在跑 ABI 3 驱动，因此只保证编译与用户态降级如实 |
+| DI-9 | 双冒烟 | 通过 | `SnSmoke` 全绿（28 节），`SnUiSmoke -light` / `-dark` 全部页面通过，连续三次运行均绿 |
+
+本阶段已知限制：
+
+- 创建时间比较留 ±1 秒容差，让“只给了 Unix 秒”的旧调用仍能匹配；用户态新路径带完整 100ns 值，精确比对。
+- 目标句柄完全打不开（`拒绝访问`）时读不到创建时间，Ring 0 通道直接拒绝，而不是把裸 PID 下发。
+- ABI 4 驱动要真正部署需要已签名的 `SudoNativeCore.sys`；当前加载的是 ABI 3 驱动时，Ring 0 结束会返回
+  `内核组件不支持创建时间校验（ABI 低于 4）`，并且不执行任何终止。
+

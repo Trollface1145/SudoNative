@@ -744,8 +744,8 @@ int main(int argc, char** argv)
             mismatched.expectedStartSec = 1;   // 1970 年，绝不可能匹配
             const Sn::ActionResult refused = Sn::terminateProcessChecked(mismatched);
             const bool stillAlive = WaitForSingleObject(info.hProcess, 0) == WAIT_TIMEOUT;
-            check(!refused.ok && refused.message.contains(QStringLiteral("易主")),
-                  QStringLiteral("结束：PID 易主时拒绝执行"), refused.message);
+            check(!refused.ok && refused.message.contains(QStringLiteral("复用")),
+                  QStringLiteral("结束：PID 易主（已被复用）时拒绝执行"), refused.message);
             check(stillAlive, QStringLiteral("结束：身份不符时目标未被误杀"));
 
             // 身份相符 → 必须真的退出，且返回值代表“已退出”而不是“已请求”
@@ -1009,6 +1009,80 @@ int main(int argc, char** argv)
         for (const Sn::RuleHit& hit : growthHits)
             growthHit = growthHit || hit.ruleId == QStringLiteral("rule.handle-growth");
         check(growthHit, QStringLiteral("规则：句柄增长命中"));
+    }
+
+    // 28. 进程身份与结束结果分类：{pid, createTime, imageName} 唯一键、5 类状态、树重采样逐节点结果
+    {
+        const quint32 selfPid = quint32(GetCurrentProcessId());
+        const Sn::ProcessIdentity selfIdentity = Sn::queryProcessIdentity(selfPid);
+        check(selfIdentity.pid == selfPid && selfIdentity.createTimeQuad > 0,
+              QStringLiteral("身份：自身创建时间可读"), selfIdentity.instanceId());
+        check(selfIdentity.instanceId().startsWith(QString::number(selfPid)),
+              QStringLiteral("身份：实例键包含 PID"), selfIdentity.instanceId());
+
+        std::wstring command = L"cmd.exe /c ping -n 30 127.0.0.1 >nul";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info{};
+        const BOOL created = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                                            CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info);
+        check(created != FALSE, QStringLiteral("身份：起一个子进程"),
+              created ? QString() : Sn::win32ErrorText(GetLastError()));
+        if (created) {
+            CloseHandle(info.hThread);
+
+            const Sn::ProcessIdentity child = Sn::queryProcessIdentity(info.dwProcessId);
+            check(child.createTimeQuad > 0 && !child.imageName.isEmpty(),
+                  QStringLiteral("身份：子进程创建时间/映像名可读"), child.instanceId());
+
+            // 创建时间对不上 = PID 已被复用：必须取消，且目标必须还活着
+            Sn::ProcessIdentity stale = child;
+            stale.createTimeQuad -= 36000000000LL;   // 往回 1 小时
+            const Sn::ActionResult reused = Sn::terminateIdentity(stale, selfPid);
+            check(reused.status == Sn::TerminateStatus::PidReused,
+                  QStringLiteral("结束：PID 复用按“PID 已复用（取消）”分类"), reused.message);
+            check(WaitForSingleObject(info.hProcess, 0) == WAIT_TIMEOUT,
+                  QStringLiteral("结束：PID 复用判定下未误杀"));
+
+            // 映像名对不上同样算复用（防止只靠创建时间蒙对）
+            Sn::ProcessIdentity wrongName = child;
+            wrongName.imageName = QStringLiteral("svchost.exe");
+            const Sn::ActionResult renamed = Sn::terminateIdentity(wrongName, selfPid);
+            check(renamed.status == Sn::TerminateStatus::PidReused,
+                  QStringLiteral("结束：映像名不符按复用分类"), renamed.message);
+
+            // 结束树：重新采样整棵树、逐节点出结果、只算真正失败
+            const Sn::TerminateTreeReport report = Sn::terminateTreeChecked(child, selfPid);
+            check(!report.nodes.isEmpty(), QStringLiteral("树：逐节点结果非空"),
+                  QString::number(report.nodes.size()));
+            check(report.terminated() >= 1, QStringLiteral("树：至少一个节点已终止"), report.summary());
+            check(report.failed() == 0, QStringLiteral("树：没有“真正失败”"), report.summary());
+            check(WaitForSingleObject(info.hProcess, 5000) == WAIT_OBJECT_0,
+                  QStringLiteral("树：根进程确实已退出"));
+
+            // 再执行一次：全部应归为“已退出（跳过）”，不算失败
+            const Sn::TerminateTreeReport again = Sn::terminateTreeChecked(child, selfPid);
+            check(!again.nodes.isEmpty() && again.alreadyExited() == again.nodes.size(),
+                  QStringLiteral("树：已退出归为“已退出（跳过）”"), again.summary());
+            check(again.failed() == 0, QStringLiteral("树：已退出不计入失败"), again.summary());
+
+            // 单个结束：目标已经不存在 → 已退出（跳过），不是失败
+            const Sn::ActionResult gone = Sn::terminateIdentity(child, selfPid);
+            check(gone.status == Sn::TerminateStatus::AlreadyExited
+                      || gone.status == Sn::TerminateStatus::PidReused,
+                  QStringLiteral("结束：已退出的目标按“已退出（跳过）/PID 已复用”分类"), gone.message);
+            check(!Sn::terminateStatusIsFailure(gone.status),
+                  QStringLiteral("结束：已退出不算真正失败"));
+
+            CloseHandle(info.hProcess);
+        }
+
+        // 自身永远不许结束（核心层兜底）
+        const Sn::ActionResult selfKill = Sn::terminateIdentity(selfIdentity, selfPid);
+        check(selfKill.status == Sn::TerminateStatus::Blocked,
+              QStringLiteral("结束：拒绝自身按“准入拒绝”分类"), selfKill.message);
+        check(Sn::terminateStatusText(Sn::TerminateStatus::PidReused).contains(QStringLiteral("复用")),
+              QStringLiteral("状态：分类文案含“复用”"));
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

@@ -63,6 +63,21 @@ Every sub-page has its own scroll area so small screens never overflow.
   immediately instead of waiting for the next tick; the sampling interval box sizes itself to its text,
   so "1 s" is never clipped.
 - Process details: CPU / disk (which volume) / memory / network / token / modules / PEB tabs.
+- **Process identity, not just a PID**: the selection key is `{pid, createTime, imageName, instanceId}`
+  (`instanceId` = `pid-createTime100ns`). When a refresh shows the same PID with a different creation
+  time or image name, the selection and the three bottom charts are cleared with
+  `原进程已退出，PID 已被复用` — the monitor never silently continues on `svchost.exe` or any other
+  process that inherited the PID.
+- **Terminate results are classified, not "ok / failed"**: `已终止` / `已退出（跳过）` /
+  `PID 已复用（取消）` / `拒绝访问 / 保护锁定` / `准入拒绝` / `真正失败`; only `真正失败` counts as a
+  failure, and a target that was already gone is reported as skipped.
+- **Handle-level terminate with creation-time check**: one `OpenProcess` → verify image/mtime →
+  `TerminateProcess` on the same handle → wait for the real exit (no "success" while the window is
+  still there). Ring 0 terminate follows the same rule: the IOCTL carries creation time + image name
+  and the driver compares them against the target `EPROCESS` (fail closed when it cannot verify).
+- **Kill tree re-samples first**: before `结束进程树` the whole tree is re-enumerated, every node is
+  re-checked by creation time, dead nodes become `已退出（跳过）`, and the result dialog lists every
+  node with its own status instead of one generic failure.
 
 ### System debug
 
@@ -105,8 +120,14 @@ on a worker thread because a cold PowerShell start takes 5–8 s), live-host ICM
 
 ### Kernel / drivers (HookDriver)
 
-- `SudoNativeCore.sys`: whitelisted kernel interface (terminate by PID, MSR read/write, frequency
-  snapshot, kernel file delete).
+- `SudoNativeCore.sys`: whitelisted kernel interface (terminate with identity verification, MSR
+  read/write, frequency snapshot, kernel file delete, kernel process enumeration).
+- Kernel ABI is now **4**: `IOCTL_SN_TERMINATE_PROCESS` takes
+  `SN_TERMINATE_REQUEST{Pid, Reserved, CreateTimeQuad, ImageName[16]}` and answers with
+  `VerifyFlags` (creation time checked / image name checked / PID reused) and `PidReused`. The driver
+  refuses to terminate when it cannot read the target creation time (`STATUS_NOT_SUPPORTED`), so a
+  stale client can never fall back to "kill whatever owns this PID now". Capability bit
+  `SN_CAP_TERMINATE_VERIFY` (0x10) advertises it.
 - `SnStable.sys`: kernel stress sources (non-paged pool churn, spin-lock contention).
 - `SnCapture.sys` / `SnFlow.sys`: capture and flow rewriting.
 - Each driver card reports "present / not registered / running" and offers real deploy / uninstall.

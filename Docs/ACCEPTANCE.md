@@ -290,3 +290,31 @@ Known limits at this stage:
   400 scheduled task entries) and prints every cap in the notes.
 - Rules are alert-only by design; there is no auto-remediation path at all.
 
+## 12. Process identity and terminate semantics (2027-01-02)
+
+Selection, terminate and tree-kill were hardened so a PID is never trusted on its own. The selection key
+is `{pid, createTime (100ns), imageName, instanceId}`; terminate results are classified into
+`已终止 / 已退出（跳过）/ PID 已复用（取消）/ 拒绝访问 · 保护锁定 / 准入拒绝 / 真正失败`, and only
+`真正失败` counts as a failure.
+
+| ID | Check | Result | Notes |
+| --- | --- | --- | --- |
+| DI-1 | Instance key carries creation time | Passed | `ProcessSample::startTimeQuad` (100ns since 1601) filled from `GetProcessTimes`; `ProcessIdentity::instanceId()` = `pid-createTime100ns` |
+| DI-2 | PID reuse clears selection and charts | Passed | `SnUiSmoke` injects PID 777 twice with different creation times: after the second snapshot `selectedPid()==0` and the status line carries `原进程已退出，PID 已被复用`; the monitor is never re-attached to the new process |
+| DI-3 | Transient gap is not mistaken for exit | Passed | A single missing frame only shows `等待采样…`; the identity is dropped after two consecutive misses |
+| DI-4 | Handle-level terminate + creation-time check | Passed | One `OpenProcess(PROCESS_TERMINATE|QUERY_LIMITED|SYNCHRONIZE)` → compare `GetProcessTimes` and image/path → `TerminateProcess` on the same handle → 5 s wait for real exit |
+| DI-5 | Status classification | Passed | `SnSmoke` section 28: tampered creation time → `PID 已复用（取消）` and the target stays alive; wrong image name → same; killing the self process → `准入拒绝`; already-gone target → `已退出（跳过）` and `terminateStatusIsFailure()` is false |
+| DI-6 | Tree kill re-samples the whole tree | Passed | `terminateTreeChecked()` re-enumerates the subtree with Toolhelp, re-checks every node by creation time, marks dead nodes `已退出（跳过）` and returns per-node results |
+| DI-7 | Tree result dialog lists every node | Passed | The dialog text is the status summary; the detailed pane lists `name (PID) · status` plus the per-node message, so a mixed result is readable |
+| DI-8 | Ring 0 terminate is identity-checked | Passed (build) / not re-verified in Ring 0 | ABI 4 request carries `CreateTimeQuad + ImageName[16]`; the driver compares them against `EPROCESS` (`ZwQueryInformationProcess(ProcessTimes)` + `PsGetProcessImageFileName`) and fails closed with `STATUS_NOT_SUPPORTED` when the creation time cannot be read. The machine still runs the ABI 3 driver, so the Ring 0 path was only compiled and the user-mode fallbacks were verified |
+| DI-9 | Both smoke tests | Passed | `SnSmoke` all green (28 sections), `SnUiSmoke -light` / `-dark` "all pages passed", three consecutive runs green |
+
+Known limits at this stage:
+
+- The creation-time comparison allows a ±1 second tolerance so a request built from Unix seconds still
+  matches; user-mode calls carry the full 100ns value and match exactly.
+- If the target handle cannot be opened at all (`拒绝访问`), the UI cannot read its creation time and the
+  Ring 0 path is refused outright instead of being sent as a bare PID.
+- Deploying the ABI 4 driver needs a signed `SudoNativeCore.sys`; while the ABI 3 driver is loaded the
+  Ring 0 terminate path answers `内核组件不支持创建时间校验（ABI 低于 4）` and does not terminate anything.
+

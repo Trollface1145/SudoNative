@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <QFile>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QListWidget>
 #include <QPixmap>
 #include <QPushButton>
@@ -23,6 +24,7 @@
 #include <functional>
 #include <windows.h>
 
+#include "Core/ProcessSampler.h"
 #include "Core/Settings.h"
 #include "Core/Types.h"
 #include "UI/HexEditView.h"
@@ -310,6 +312,68 @@ int main(int argc, char** argv)
                                                          : QStringLiteral("FAIL"));
             if (tree->columnWidth(0) < need)
                 ++failures;
+        }
+
+        // 选中实例唯一键：同 PID 但创建时间变了 = PID 已被复用 →
+        // 必须清空选中与曲线并提示，绝不能把监控静默切到复用该 PID 的新进程上
+        {
+            // 先暂停真实采样并屏蔽在途快照：否则注入的假样本会被下一秒的真实数据覆盖，选中自然落空
+            if (auto* sampler = window.findChild<Sn::ProcessSampler*>()) {
+                sampler->setPaused(true);
+                app.processEvents();
+            }
+            processPage->setLiveSnapshotsIgnored(true);
+            app.processEvents();
+
+            auto makeSample = [](quint32 pid, const QString& name, qint64 quad) {
+                Sn::ProcessSample sample;
+                sample.pid = pid;
+                sample.name = name;
+                sample.path = QStringLiteral("C:\\Windows\\%1").arg(name);
+                sample.startTimeQuad = quad;
+                sample.startTimeSec = quad / 10000000LL - 11644473600LL;
+                sample.cpuKnown = true;
+                sample.memoryKnown = true;
+                sample.ioKnown = true;
+                sample.threadStateKnown = true;
+                return sample;
+            };
+
+            QVector<Sn::ProcessSample> before;
+            before << makeSample(777, QStringLiteral("victim.exe"), 133000000000000000LL);
+            processPage->previewSnapshot(before);
+            app.processEvents();
+            processPage->selectPid(777);
+            app.processEvents();
+            out << QStringLiteral("选中实例：PID 777 选中=%1 %2\n")
+                       .arg(processPage->selectedPid())
+                       .arg(processPage->selectedPid() == 777 ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (processPage->selectedPid() != 777)
+                ++failures;
+
+            QVector<Sn::ProcessSample> after;
+            after << makeSample(777, QStringLiteral("svchost.exe"), 133000999999999999LL);
+            processPage->previewSnapshot(after);
+            app.processEvents();
+
+            bool warned = false;
+            const QList<QLabel*> labels = processPage->findChildren<QLabel*>();
+            for (QLabel* label : labels) {
+                if (label->text().contains(QStringLiteral("复用")))
+                    warned = true;
+            }
+            const bool cleared = processPage->selectedPid() == 0;
+            out << QStringLiteral("选中实例：PID 复用后 清空选中=%1 提示=%2 %3\n")
+                       .arg(cleared ? QStringLiteral("是") : QStringLiteral("否"),
+                            warned ? QStringLiteral("有") : QStringLiteral("无"),
+                            cleared && warned ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!cleared || !warned)
+                ++failures;
+
+            // 恢复真实采样，避免影响后续页面
+            processPage->setLiveSnapshotsIgnored(false);
+            if (auto* sampler = window.findChild<Sn::ProcessSampler*>())
+                sampler->setPaused(false);
         }
     }
 

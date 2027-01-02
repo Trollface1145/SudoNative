@@ -37,6 +37,7 @@ struct ProcessSample {
     IntegrityLevel integrity = IntegrityLevel::Unknown;
 
     qint64 startTimeSec = 0;                 // Unix 秒，0 表示未知
+    qint64 startTimeQuad = 0;                // 创建时间原始值（100ns since 1601），0 表示未知
     quint32 threadCount = 0;
     quint32 handleCount = 0;
     bool handleCountKnown = false;

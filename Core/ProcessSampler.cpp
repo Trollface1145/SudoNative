@@ -710,6 +710,8 @@ void ProcessSampler::collectOnce()
                                               ? createValue.QuadPart - 116444736000000000ULL
                                               : 0;
                 sample.startTimeSec = static_cast<qint64>(unix100ns / 10000000ULL);
+                // 保留 100ns 精度：结束进程 / 树 / Ring 0 校验都靠它认“同一个进程”
+                sample.startTimeQuad = static_cast<qint64>(createValue.QuadPart);
 
                 const CpuState previous = m_prevCpu.value(sample.pid);
                 if (m_prevStamp != 0 && previous.valid && elapsedMs > 0 && processTicks >= previous.ticks) {

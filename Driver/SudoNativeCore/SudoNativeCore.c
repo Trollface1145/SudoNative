@@ -13,6 +13,23 @@
 #include <intrin.h>
 #include "Public.h"
 
+// 内核头里没有这两个用户态访问权常量（ObOpenObjectByPointer 直接用位掩码）
+#ifndef PROCESS_QUERY_INFORMATION
+#define PROCESS_QUERY_INFORMATION 0x0400
+#endif
+#ifndef PROCESS_TERMINATE
+#define PROCESS_TERMINATE 0x0001
+#endif
+
+// ZwQueryInformationProcess 在部分 WDK 头里没有原型，显式声明（ProcessTimes 需要它）
+NTKERNELAPI NTSTATUS NTAPI ZwQueryInformationProcess(
+    _In_ HANDLE ProcessHandle,
+    _In_ PROCESSINFOCLASS ProcessInformationClass,
+    _Out_writes_bytes_(ProcessInformationLength) PVOID ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength);
+
+
 // 允许访问的 MSR 白名单：只放 CPU 频率/功耗请求相关的四个，别的寄存器一律拒绝
 #define MSR_IA32_PERF_STATUS      0x00000198
 #define MSR_IA32_PERF_CTL         0x00000199
@@ -146,14 +163,30 @@ static BOOLEAN SnIsBlockedImageName(const char* name)
     return FALSE;
 }
 
-static NTSTATUS SnTerminateProcessByPid(ULONG pid, PULONG terminatedPid)
+// ZwQueryInformationProcess(ProcessTimes) 的返回结构（内核态调用时由内核填充创建时间）
+typedef struct _SN_KERNEL_USER_TIMES {
+    LARGE_INTEGER CreateTime;
+    LARGE_INTEGER ExitTime;
+    LARGE_INTEGER KernelTime;
+    LARGE_INTEGER UserTime;
+} SN_KERNEL_USER_TIMES;
+
+#define SN_PROCESS_TIMES_CLASS 4
+#define SN_CREATE_TIME_TOLERANCE 10000000LL // 100ns × 10^7 = 1 秒
+
+// 内核态结束进程：PID 只是入口，真正认人的是“创建时间 + 映像名”。
+// 校验不通过就失败关闭（不终止），绝不在 Ring 0 裸按 PID 杀。
+static NTSTATUS SnTerminateProcessChecked(PSN_TERMINATE_REQUEST request, PULONG terminatedPid,
+                                          PULONG verifyFlags)
 {
     PEPROCESS process = NULL;
     HANDLE processHandle = NULL;
     NTSTATUS status;
     const char* imageName = NULL;
+    const ULONG pid = request->Pid;
 
     *terminatedPid = pid;
+    *verifyFlags = 0;
 
     if (pid == 0 || pid == 4)
         return STATUS_INVALID_PARAMETER;
@@ -168,20 +201,53 @@ static NTSTATUS SnTerminateProcessByPid(ULONG pid, PULONG terminatedPid)
         return STATUS_ACCESS_DENIED;
     }
 
-    if (PsGetProcessId(process) == PsGetCurrentProcessId() && pid == 4) {
-        ObDereferenceObject(process);
-        return STATUS_INVALID_PARAMETER;
-    }
-
     imageName = PsGetProcessImageFileName(process);
     if (SnIsBlockedImageName(imageName)) {
         ObDereferenceObject(process);
         return STATUS_ACCESS_DENIED;
     }
 
-    status = ObOpenObjectByPointer(process, OBJ_KERNEL_HANDLE, NULL, PROCESS_TERMINATE, *PsProcessType,
-                                  KernelMode, &processHandle);
-    if (NT_SUCCESS(status)) {
+    // 映像名校验：界面里看到的短名必须和目标 EPROCESS 一致
+    if (request->ImageName[0] != '\0') {
+        if (imageName == NULL || !SnEqualsIgnoreCaseAscii(imageName, request->ImageName)) {
+            *verifyFlags |= SN_VERIFY_PID_REUSED;
+            ObDereferenceObject(process);
+            return STATUS_INVALID_PARAMETER;
+        }
+        *verifyFlags |= SN_VERIFY_NAME_OK;
+    }
+
+    status = ObOpenObjectByPointer(process, OBJ_KERNEL_HANDLE, NULL,
+                                   PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION, *PsProcessType,
+                                   KernelMode, &processHandle);
+
+    // 创建时间校验：必须用目标的真实创建时间核对，避免 PID 复用后杀错对象
+    if (NT_SUCCESS(status) && request->CreateTimeQuad != 0) {
+        SN_KERNEL_USER_TIMES times;
+        NTSTATUS queryStatus;
+
+        RtlZeroMemory(&times, sizeof(times));
+        queryStatus = ZwQueryInformationProcess(processHandle, SN_PROCESS_TIMES_CLASS, &times,
+                                                sizeof(times), NULL);
+        if (!NT_SUCCESS(queryStatus) || times.CreateTime.QuadPart == 0) {
+            // 拿不到创建时间就无法认人：失败关闭，不给“也许杀对了”的机会
+            ZwClose(processHandle);
+            processHandle = NULL;
+            status = STATUS_NOT_SUPPORTED;
+        } else {
+            LONGLONG diff = times.CreateTime.QuadPart - (LONGLONG)request->CreateTimeQuad;
+            if (diff > SN_CREATE_TIME_TOLERANCE || diff < -SN_CREATE_TIME_TOLERANCE) {
+                *verifyFlags |= SN_VERIFY_PID_REUSED;
+                ZwClose(processHandle);
+                processHandle = NULL;
+                status = STATUS_INVALID_PARAMETER;
+            } else {
+                *verifyFlags |= SN_VERIFY_TIME_OK;
+            }
+        }
+    }
+
+    if (NT_SUCCESS(status) && processHandle != NULL) {
         status = ZwTerminateProcess(processHandle, STATUS_ACCESS_DENIED);
         ZwClose(processHandle);
     }
@@ -624,6 +690,7 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
         PSN_TERMINATE_REQUEST request = (PSN_TERMINATE_REQUEST)irp->AssociatedIrp.SystemBuffer;
         PSN_TERMINATE_RESPONSE response = (PSN_TERMINATE_RESPONSE)irp->AssociatedIrp.SystemBuffer;
         ULONG terminated = 0;
+        ULONG verifyFlags = 0;
 
         if (stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(SN_TERMINATE_REQUEST)
             || stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SN_TERMINATE_RESPONSE)) {
@@ -631,12 +698,14 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
 
-        status = SnTerminateProcessByPid(request->Pid, &terminated);
+        status = SnTerminateProcessChecked(request, &terminated, &verifyFlags);
         response->Status = status;
         response->TerminatedPid = terminated;
-        response->Reserved = 0;
+        response->VerifyFlags = verifyFlags;
+        response->PidReused = (verifyFlags & SN_VERIFY_PID_REUSED) ? 1 : 0;
         outputLength = sizeof(SN_TERMINATE_RESPONSE);
         break;
+
     }
 
     case IOCTL_SN_ENUM_PROCESS: {

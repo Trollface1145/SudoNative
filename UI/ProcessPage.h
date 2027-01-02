@@ -3,6 +3,7 @@
 #include <QWidget>
 
 #include "Core/ActionPolicy.h"
+#include "Core/ProcessActions.h"
 #include "Core/Privilege.h"
 #include "Core/Types.h"
 #include "Core/WindowTarget.h"
@@ -47,6 +48,8 @@ public:
 
     // 仅供离屏冒烟：注入一次样本，验证分组树与曲线的绘制路径
     void previewSnapshot(const QVector<ProcessSample>& processes);
+    // 仅供离屏冒烟：屏蔽在途的真实快照，保证注入的样本不被下一秒的真实数据覆盖
+    void setLiveSnapshotsIgnored(bool ignored);
 
 signals:
     void snapshotConsumed(const SystemSample& system, int processCount);
@@ -60,8 +63,12 @@ private:
     void buildDangerMenu();
     void handleSnapshot(const QVector<Sn::ProcessSample>& processes, const Sn::SystemSample& system,
                         bool firstSample);
-    void updateSelectionCharts(quint32 pid, bool firstSample);
+    void updateSelectionCharts(bool firstSample);
     void refreshSelectedCharts();
+    // 选中变化：把“当前监控对象”换成这份样本的身份（pid + 创建时间 + 映像名）
+    void beginTracking(const ProcessSample& sample);
+    // 身份丢失（原进程退出 / PID 被复用）：清空选中与底部曲线，并给出明确提示
+    void clearSelectionForIdentityLoss(const QString& message);
     void killSelected(bool wholeTree);
     void showContextMenu(const QPoint& position);
     void updateStatusLine();
@@ -116,7 +123,12 @@ private:
     ActionPolicy m_policy;
     bool m_readOnly = false;
     bool m_paused = false;
-    quint32 m_trackedPid = 0;
+    // 选中实例唯一键：只存 PID 会在刷新后把监控静默切到复用该 PID 的别的进程上
+    ProcessIdentity m_tracked;
+    int m_missingTicks = 0;
+    bool m_modelUpdating = false;   // 重新装填模型/重建分组树期间的选择清空不算“用户取消选中”
+    bool m_ignoreLiveSnapshots = false;   // 离屏冒烟注入假样本时屏蔽真实快照
+    QString m_identityWarning;   // 身份丢失提示（原进程退出 / PID 被复用），选中新目标后清除
     int m_totalProcesses = 0;
 };
 

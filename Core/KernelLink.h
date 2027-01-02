@@ -43,8 +43,15 @@ KernelAction enableKernelComponent();
 // 停止并删除服务
 KernelAction disableKernelComponent();
 
-// 白名单 IOCTL：仅结束指定 PID，不提供任意读写
-KernelAction kernelTerminateProcess(quint32 pid);
+// 白名单 IOCTL：仅结束指定 PID，不提供任意读写。
+// ABI 4 起必须带身份：创建时间（100ns）+ 映像名，驱动按它们核对 EPROCESS，不裸按 PID 杀。
+struct KernelTerminateTarget {
+    quint32 pid = 0;
+    qint64 createTimeQuad = 0;   // 0 = 不校验（仅 ABI<4 的旧驱动会接受）
+    QString imageName;           // 空 = 不校验
+};
+
+KernelAction kernelTerminateProcess(const KernelTerminateTarget& target);
 
 // ---------------- 内核态进程枚举（只读，影子对比的内核视图） ----------------
 struct KernelProcessEntry {

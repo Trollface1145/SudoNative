@@ -53,7 +53,15 @@ ProcessPage::ProcessPage(ProcessSampler* sampler, QWidget* parent)
     setObjectName(QStringLiteral("PageRoot"));
     buildUi();
 
-    connect(m_sampler, &ProcessSampler::snapshotReady, this, &ProcessPage::handleSnapshot);
+    connect(m_sampler, &ProcessSampler::snapshotReady, this,
+            [this](const QVector<Sn::ProcessSample>& processes, const Sn::SystemSample& system,
+                   bool firstSample) {
+                // 离屏冒烟会注入假样本：此时必须忽略仍在途的真实快照，否则注入数据被覆盖，
+                // 选中/身份断言就成了随机结果。
+                if (m_ignoreLiveSnapshots)
+                    return;
+                handleSnapshot(processes, system, firstSample);
+            });
     connect(m_sampler, &ProcessSampler::samplingError, this, [this](const QString& message) {
         emit userMessage(message);
     });
@@ -316,13 +324,33 @@ void ProcessPage::buildUi()
     connect(m_groupModel, &ProcessGroupModel::rebuilt, this, &ProcessPage::restoreGroupState);
 
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() {
-        const quint32 pid = selectedPid();
-        if (pid != 0 && pid != m_trackedPid) {
-            m_trackedPid = pid;
-            m_processCpuChart->clear();
-            m_processMemoryChart->clear();
-            refreshSelectedCharts();
-            updateStatusLine();
+        // 装填模型 / 重建分组树时，Qt 会先清空再恢复选中：这不是用户取消选择，
+        // 不能在这里丢掉跟踪身份，否则 PID 复用就检测不到了。
+        if (m_modelUpdating) {
+            updateActionButtons();
+            return;
+        }
+        const ProcessSample* sample = selectedSample();
+        if (!sample) {
+            // 选中被清掉（用户取消选择 / 行消失）：停止跟踪，让曲线回到“未选中”
+            if (m_tracked.pid != 0) {
+                m_tracked = ProcessIdentity();
+                m_missingTicks = 0;
+                m_processCpuChart->clear();
+                m_processMemoryChart->clear();
+                m_processDiskChart->clear();
+                m_ioPid = 0;
+                updateSelectionCharts(true);
+                updateStatusLine();
+            }
+            updateActionButtons();
+            return;
+        }
+        if (m_tracked.pid != sample->pid) {
+            beginTracking(*sample);
+        } else if (!identityOf(*sample).sameProcess(m_tracked)) {
+            // 同一个 PID 但创建时间/映像名变了：这不是原来那个进程，绝不能接着画
+            beginTracking(*sample);
         }
         updateActionButtons();
     });
@@ -407,6 +435,11 @@ void ProcessPage::previewSnapshot(const QVector<ProcessSample>& processes)
     handleSnapshot(processes, system, true);
 }
 
+void ProcessPage::setLiveSnapshotsIgnored(bool ignored)
+{
+    m_ignoreLiveSnapshots = ignored;
+}
+
 void ProcessPage::applyCrosshairTarget(const WindowTarget& target)
 {
     if (!target.valid || target.pid == 0) {
@@ -454,9 +487,12 @@ void ProcessPage::restoreGroupState()
         m_table->setExpanded(index, !m_groupModel->isCollapsed(category));
     }
 
-    // 重置会清掉选中：按当前跟踪的 PID 重新选回来
-    if (m_trackedPid != 0) {
-        const QModelIndex target = m_groupModel->indexForPid(m_trackedPid);
+    // 重置会清掉选中：按当前跟踪的身份重新选回来（PID 复用时不选，免得选到别的进程）
+    if (m_tracked.pid != 0) {
+        const ProcessSample* tracked = m_model->sampleForPid(m_tracked.pid);
+        if (!tracked || !identityOf(*tracked).sameProcess(m_tracked))
+            return;
+        const QModelIndex target = m_groupModel->indexForPid(m_tracked.pid);
         if (target.isValid()) {
             if (const QModelIndex groupIndex = target.parent(); groupIndex.isValid())
                 m_table->setExpanded(groupIndex, true);
@@ -670,7 +706,7 @@ void ProcessPage::kernelTerminate()
         return;
     }
 
-    const quint32 selfPid = GetCurrentProcessId();
+    const quint32 selfPid = quint32(GetCurrentProcessId());
     const QString reason = protectionReason(*sample, selfPid);
     if (!reason.isEmpty()) {
         AuditLog::instance().record(QStringLiteral("kernel-terminate-refused"), sample->pid, sample->path, false,
@@ -679,12 +715,29 @@ void ProcessPage::kernelTerminate()
         return;
     }
 
+    // Ring 0 也不裸按 PID：必须把界面里看到的创建时间 + 映像名一起下发，驱动按 EPROCESS 核对
+    const ProcessIdentity target = identityOf(*sample);
+    if (target.createTimeQuad <= 0) {
+        const QString message =
+            QStringLiteral("无法取得 PID %1 的创建时间（可能拒绝访问），因此内核拒绝裸按 PID 终止。\n"
+                           "请改用用户态结束，或在进程表刷新后重试。")
+                .arg(target.pid);
+        AuditLog::instance().record(QStringLiteral("kernel-terminate-refused"), sample->pid, sample->path,
+                                    false, ERROR_NOT_SUPPORTED, message);
+        QMessageBox::warning(this, QStringLiteral("Ring 0 结束进程"), message);
+        return;
+    }
+
     const KernelStatus status = queryKernelStatus();
     if (!DangerDialogs::confirmKernelTerminate(this, sample->name, sample->pid, sample->path, status.testSigning,
                                                status.secureBoot, status.hvci))
         return;
 
-    const KernelAction action = kernelTerminateProcess(sample->pid);
+    KernelTerminateTarget request;
+    request.pid = target.pid;
+    request.createTimeQuad = target.createTimeQuad;
+    request.imageName = target.imageName;
+    const KernelAction action = kernelTerminateProcess(request);
     AuditLog::instance().record(QStringLiteral("kernel-terminate"), sample->pid, sample->path, action.ok,
                                 action.win32Error, action.message);
     DangerDialogs::showNativeResult(this, QStringLiteral("Ring 0 结束进程"), action.ok, action.message,
@@ -757,6 +810,7 @@ const ProcessSample* ProcessPage::selectedSample() const
 void ProcessPage::handleSnapshot(const QVector<ProcessSample>& processes, const SystemSample& system,
                                  bool firstSample)
 {
+    m_modelUpdating = true;
     m_model->setSamples(processes);
     m_totalProcesses = processes.size();
 
@@ -765,6 +819,7 @@ void ProcessPage::handleSnapshot(const QVector<ProcessSample>& processes, const 
         m_proxy->invalidate();
     // 分桶：结构没变时内部直接返回，不会打断选中行
     m_groupModel->rebuild();
+    m_modelUpdating = false;
 
     m_systemCpuChart->addSample(system.cpuPercent, system.cpuKnown && !firstSample);
     m_systemMemoryChart->addSample(system.memPercent, system.totalPhysBytes > 0);
@@ -787,22 +842,72 @@ void ProcessPage::handleSnapshot(const QVector<ProcessSample>& processes, const 
     m_prevSystemIoBytes = totalIo;
     m_systemIoStampMs = nowMs;
 
-    updateSelectionCharts(m_trackedPid, firstSample);
+    updateSelectionCharts(firstSample);
     updateStatusLine();
     emit snapshotConsumed(system, processes.size());
 }
 
+void ProcessPage::beginTracking(const ProcessSample& sample)
+{
+    m_tracked = identityOf(sample);
+    m_identityWarning.clear();
+    m_missingTicks = 0;
+
+    m_processCpuChart->clear();
+    m_processMemoryChart->clear();
+    m_processDiskChart->clear();
+    m_selectionLabel->setStyleSheet(QString());
+
+    m_ioPid = sample.pid;
+    m_prevIoBytes = sample.ioReadBytes + sample.ioWriteBytes;
+    m_ioStampMs = QDateTime::currentMSecsSinceEpoch();
+
+    updateSelectionCharts(true);
+    updateStatusLine();
+}
+
+void ProcessPage::clearSelectionForIdentityLoss(const QString& message)
+{
+    const quint32 lostPid = m_tracked.pid;
+    m_tracked = ProcessIdentity();
+    m_missingTicks = 0;
+    m_ioPid = 0;
+
+    m_processCpuChart->clear();
+    m_processMemoryChart->clear();
+    m_processDiskChart->clear();
+    m_processCpuChart->setSubtitle(QStringLiteral("未选中"));
+    m_processMemoryChart->setSubtitle(QStringLiteral("未选中"));
+    m_processDiskChart->setSubtitle(QStringLiteral("未选中"));
+    m_processCpuChart->addSample(0.0, false);
+    m_processMemoryChart->addSample(0.0, false);
+    m_processDiskChart->addSample(0.0, false);
+
+    if (m_table && m_table->selectionModel()) {
+        m_table->selectionModel()->clearSelection();
+        m_table->setCurrentIndex(QModelIndex());
+    }
+
+    m_identityWarning = message;
+    m_selectionLabel->setText(message);
+    m_selectionLabel->setStyleSheet(QStringLiteral("color:#DC2626;"));
+    if (lostPid != 0)
+        emit userMessage(message);
+    updateActionButtons();
+}
+
 void ProcessPage::refreshSelectedCharts()
 {
-    const ProcessSample* sample = m_model->sampleForPid(m_trackedPid);
-    if (!sample)
+    if (m_tracked.pid == 0)
+        return;
+    const ProcessSample* sample = m_model->sampleForPid(m_tracked.pid);
+    if (!sample || !identityOf(*sample).sameProcess(m_tracked))
         return;
 
-    if (sample->cpuKnown || sample->memoryKnown) {
-        m_processCpuChart->setSubtitle(QStringLiteral("%1 (PID %2)").arg(sample->name).arg(sample->pid));
-        m_processMemoryChart->setSubtitle(QStringLiteral("%1 (PID %2)").arg(sample->name).arg(sample->pid));
-        m_processDiskChart->setSubtitle(QStringLiteral("%1 (PID %2)").arg(sample->name).arg(sample->pid));
-    }
+    const QString subtitle = QStringLiteral("%1 (PID %2)").arg(sample->name).arg(sample->pid);
+    m_processCpuChart->setSubtitle(subtitle);
+    m_processMemoryChart->setSubtitle(subtitle);
+    m_processDiskChart->setSubtitle(subtitle);
     if (sample->cpuKnown)
         m_processCpuChart->addSample(sample->cpuPercent, true);
     if (sample->memoryKnown)
@@ -813,23 +918,48 @@ void ProcessPage::refreshSelectedCharts()
     m_ioStampMs = QDateTime::currentMSecsSinceEpoch();
 }
 
-void ProcessPage::updateSelectionCharts(quint32 pid, bool firstSample)
+void ProcessPage::updateSelectionCharts(bool firstSample)
 {
-    if (pid == 0) {
+    if (m_tracked.pid == 0) {
         m_processCpuChart->setSubtitle(QStringLiteral("未选中"));
         m_processMemoryChart->setSubtitle(QStringLiteral("未选中"));
         m_processDiskChart->setSubtitle(QStringLiteral("未选中"));
+        m_processCpuChart->addSample(0.0, false);
+        m_processMemoryChart->addSample(0.0, false);
         m_processDiskChart->addSample(0.0, false);
         m_ioPid = 0;
         return;
     }
 
-    const ProcessSample* sample = m_model->sampleForPid(pid);
+    const ProcessSample* sample = m_model->sampleForPid(m_tracked.pid);
     if (!sample) {
-        m_processCpuChart->setSubtitle(QStringLiteral("进程已退出"));
-        m_processMemoryChart->setSubtitle(QStringLiteral("进程已退出"));
-        m_processDiskChart->setSubtitle(QStringLiteral("进程已退出"));
-        m_trackedPid = 0;
+        // 一帧没找到可能只是瞬态；连续两帧都找不到才判定“原进程已退出”
+        if (++m_missingTicks >= 2) {
+            const quint32 lostPid = m_tracked.pid;
+            clearSelectionForIdentityLoss(
+                QStringLiteral("原进程已退出（PID %1 已不存在），已清空选中与曲线，不会自动切到其它进程。")
+                    .arg(lostPid));
+            return;
+        }
+        m_processCpuChart->setSubtitle(QStringLiteral("等待采样…"));
+        m_processMemoryChart->setSubtitle(QStringLiteral("等待采样…"));
+        m_processDiskChart->setSubtitle(QStringLiteral("等待采样…"));
+        m_processCpuChart->addSample(0.0, false);
+        m_processMemoryChart->addSample(0.0, false);
+        m_processDiskChart->addSample(0.0, false);
+        return;
+    }
+    m_missingTicks = 0;
+
+    // 同一个 PID 但创建时间/映像名变了 → 原进程已退出、PID 已被复用：
+    // 必须清空选中与曲线并提示，绝不能把监控“接力”到新进程（例如 svchost.exe）上。
+    const ProcessIdentity current = identityOf(*sample);
+    if (!current.sameProcess(m_tracked)) {
+        clearSelectionForIdentityLoss(
+            QStringLiteral("原进程已退出，PID %1 已被复用：现在属于 %2（创建时间/映像名不同），"
+                           "已清空选中与曲线，未把监控切到新进程。")
+                .arg(current.pid)
+                .arg(current.imageName.isEmpty() ? QStringLiteral("其它进程") : current.imageName));
         return;
     }
 
@@ -850,8 +980,8 @@ void ProcessPage::updateSelectionCharts(quint32 pid, bool firstSample)
     // 磁盘视图：选中进程累计读写字节的差分
     const quint64 ioTotal = sample->ioReadBytes + sample->ioWriteBytes;
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (m_ioPid != pid) {
-        m_ioPid = pid;
+    if (m_ioPid != sample->pid) {
+        m_ioPid = sample->pid;
         m_prevIoBytes = ioTotal;
         m_ioStampMs = nowMs;
         m_processDiskChart->addSample(0.0, false);
@@ -884,10 +1014,18 @@ void ProcessPage::updateStatusLine()
 
     const ProcessSample* sample = selectedSample();
     if (!sample) {
+        if (!m_identityWarning.isEmpty()) {
+            m_selectionLabel->setText(m_identityWarning);
+            m_selectionLabel->setStyleSheet(QStringLiteral("color:#DC2626;"));
+            return;
+        }
         m_selectionLabel->setText(QStringLiteral("未选中进程"));
         m_selectionLabel->setStyleSheet(QString());
         return;
     }
+
+    m_identityWarning.clear();
+    m_selectionLabel->setStyleSheet(QString());
 
     QString suffix;
     if (sample->accessDenied)
@@ -911,7 +1049,7 @@ void ProcessPage::killSelected(bool wholeTree)
         return;
     }
 
-    const quint32 selfPid = GetCurrentProcessId();
+    const quint32 selfPid = quint32(GetCurrentProcessId());
     const QString reason = protectionReason(*sample, selfPid);
     if (!reason.isEmpty()) {
         AuditLog::instance().record(wholeTree ? QStringLiteral("terminate-tree-refused")
@@ -920,6 +1058,9 @@ void ProcessPage::killSelected(bool wholeTree)
         QMessageBox::warning(this, QStringLiteral("已拒绝"), reason);
         return;
     }
+
+    // 选中实例的唯一键：{pid, createTime, imageName, instanceId}
+    const ProcessIdentity target = identityOf(*sample);
 
     QVector<quint32> order;
     if (wholeTree) {
@@ -941,70 +1082,85 @@ void ProcessPage::killSelected(bool wholeTree)
     QString preview = targets.mid(0, 8).join(QStringLiteral("\n"));
     if (targets.size() > 8)
         preview += QStringLiteral("\n… 另有 %1 个进程").arg(targets.size() - 8);
+    preview += QStringLiteral("\n\n目标身份：%1").arg(target.instanceId());
 
     const QString title = wholeTree ? QStringLiteral("结束进程树") : QStringLiteral("结束进程");
-    const QString text = wholeTree
-                             ? QStringLiteral("将按“先子后父”顺序结束 %1 个进程，操作不可撤销。").arg(order.size())
-                             : QStringLiteral("将结束进程 %1（PID %2），操作不可撤销。").arg(sample->name).arg(sample->pid);
+    const QString text =
+        wholeTree ? QStringLiteral("将按“先子后父”顺序结束 %1 个进程（执行前会重新采样整棵树并逐节点复核创建时间），"
+                                   "操作不可撤销。")
+                        .arg(order.size())
+                  : QStringLiteral("将结束进程 %1（PID %2，实例 %3），操作不可撤销。")
+                        .arg(sample->name)
+                        .arg(sample->pid)
+                        .arg(target.instanceId());
 
     if (!Dialogs::confirmDangerous(this, title, text, title, preview))
         return;
 
-    int success = 0;
-    int failed = 0;
-    QStringList failures;
-
-    for (quint32 pid : order) {
-        const ProcessSample* item = m_model->sampleForPid(pid);
-        QString blockReason;
-        if (item)
-            blockReason = protectionReason(*item, selfPid);
-        // 样本为空时（搜索过滤 / 分类折叠后模型里没有它）也必须拦住自身，
-        // 否则“结束进程树”走一遍就会把 SudoNative 自己杀掉。
-        if (blockReason.isEmpty() && pid == selfPid)
-            blockReason = QStringLiteral("不能结束 SudoNative 自身。");
-        if (!blockReason.isEmpty()) {
-            ++failed;
-            failures << QStringLiteral("%1：%2").arg(item ? item->name : QString::number(pid), blockReason);
-            AuditLog::instance().record(QStringLiteral("terminate-skipped"), pid,
-                                        item ? item->path : QString(), false, 0, blockReason);
-            continue;
+    if (wholeTree) {
+        const TerminateTreeReport report = terminateTreeChecked(target, selfPid);
+        for (const TerminateNodeResult& node : report.nodes) {
+            AuditLog::instance().record(
+                QStringLiteral("terminate-tree"), node.identity.pid, node.identity.imagePath,
+                node.result.status == TerminateStatus::Terminated, node.result.errorCode,
+                QStringLiteral("[%1] %2").arg(terminateStatusText(node.result.status), node.result.message));
         }
 
-        // 带上界面里看到的身份（启动时间 + 进程名）：目标在此期间退出、PID 被别的进程
-        // 复用时会直接拒绝，而不是 TerminateProcess 返回 TRUE 却杀错了对象。
-        TerminateRequest request;
-        request.pid = pid;
-        request.expectedStartSec = item ? item->startTimeSec : 0;
-        request.expectedName = item ? item->name : QString();
-        const ActionResult result = terminateProcessChecked(request);
-        AuditLog::instance().record(wholeTree ? QStringLiteral("terminate-tree") : QStringLiteral("terminate"),
-                                    pid, item ? item->path : QString(), result.ok, result.errorCode,
-                                    result.message);
-        if (result.ok) {
-            ++success;
-        } else {
-            ++failed;
-            failures << QStringLiteral("%1（PID %2）：%3")
-                            .arg(item ? item->name : QString(), QString::number(pid), result.message);
+        QStringList lines;
+        for (const TerminateNodeResult& node : report.nodes) {
+            const QString name = node.identity.imageName.isEmpty() ? QStringLiteral("未知进程")
+                                                                   : node.identity.imageName;
+            lines << QStringLiteral("%1（PID %2）· %3\n    %4")
+                         .arg(name)
+                         .arg(node.identity.pid)
+                         .arg(terminateStatusText(node.result.status), node.result.message);
         }
-    }
 
-    if (failed == 0) {
-        QMessageBox::information(this, title,
-                                 QStringLiteral("已结束 %1 个进程。\n审计日志：%2")
-                                     .arg(success)
-                                     .arg(AuditLog::instance().filePath()));
-    } else {
         QMessageBox box(this);
         box.setWindowTitle(title);
-        box.setIcon(QMessageBox::Warning);
-        box.setText(QStringLiteral("成功 %1 个，失败 %2 个。").arg(success).arg(failed));
-        box.setInformativeText(QStringLiteral("失败原因（GetLastError / FormatMessage）：\n%1")
-                                   .arg(failures.mid(0, 10).join(QStringLiteral("\n"))));
-        box.setDetailedText(failures.join(QStringLiteral("\n")));
+        const bool anyFailure = report.failed() > 0;
+        box.setIcon(anyFailure ? QMessageBox::Warning : QMessageBox::Information);
+        box.setText(report.summary());
+        QString informative;
+        if (report.pidReused() > 0) {
+            informative += QStringLiteral(
+                "PID 已复用：界面里的原进程已退出，该 PID 现在属于别的进程，已取消，未误杀。\n");
+        }
+        if (report.alreadyExited() > 0)
+            informative += QStringLiteral("其中 %1 个在操作时已经退出，按“已退出（跳过）”处理，不计入失败。\n")
+                               .arg(report.alreadyExited());
+        if (anyFailure)
+            informative += QStringLiteral("真正失败 %1 个（详见下方逐节点结果与错误码）。\n").arg(report.failed());
+        informative += QStringLiteral("审计日志：%1").arg(AuditLog::instance().filePath());
+        box.setInformativeText(informative);
+        box.setDetailedText(lines.join(QStringLiteral("\n\n")));
         box.addButton(QStringLiteral("关闭"), QMessageBox::AcceptRole);
         box.exec();
+
+        if (report.pidReused() > 0 || report.alreadyExited() == report.nodes.size())
+            clearSelectionForIdentityLoss(QStringLiteral("原进程已退出，PID 已被复用（或已不存在），已清空选中与曲线。"));
+    } else {
+        const ActionResult result = terminateIdentity(target, selfPid);
+        AuditLog::instance().record(QStringLiteral("terminate"), target.pid, target.imagePath, result.ok,
+                                    result.errorCode, result.message);
+
+        QMessageBox box(this);
+        box.setWindowTitle(title);
+        box.setIcon(terminateStatusIsFailure(result.status) ? QMessageBox::Warning : QMessageBox::Information);
+        box.setText(QStringLiteral("%1 · %2").arg(sample->name, terminateStatusText(result.status)));
+        box.setInformativeText(QStringLiteral("PID %1（实例 %2）\n\n%3\n\n审计日志：%4")
+                                   .arg(target.pid)
+                                   .arg(target.instanceId(), result.message, AuditLog::instance().filePath()));
+        box.addButton(QStringLiteral("关闭"), QMessageBox::AcceptRole);
+        box.exec();
+
+        if (result.status == TerminateStatus::PidReused
+            || result.status == TerminateStatus::AlreadyExited) {
+            clearSelectionForIdentityLoss(
+                result.status == TerminateStatus::PidReused
+                    ? QStringLiteral("原进程已退出，PID 已被复用：本次结束已取消，未误杀。")
+                    : QStringLiteral("原进程已退出（操作时已不存在），已清空选中与曲线。"));
+        }
     }
 
     m_sampler->requestRefresh();

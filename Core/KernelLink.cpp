@@ -21,16 +21,24 @@ namespace {
 constexpr ULONG kIoctlTerminateProcess =
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA);
 
+// 与 Driver/SudoNativeCore/Public.h 完全一致（ABI 4）
 struct SnTerminateRequest {
     ULONG Pid;
     ULONG Reserved;
+    ULONGLONG CreateTimeQuad;
+    CHAR ImageName[16];
 };
 
 struct SnTerminateResponse {
     LONG Status;
     ULONG TerminatedPid;
-    ULONG Reserved;
+    ULONG VerifyFlags;
+    ULONG PidReused;
 };
+
+constexpr ULONG kVerifyTimeOk = 0x00000001;
+constexpr ULONG kVerifyNameOk = 0x00000002;
+constexpr ULONG kVerifyPidReused = 0x00000004;
 
 const wchar_t* kDevicePath = L"\\\\.\\SudoNativeCore";
 const wchar_t* kServiceName = L"SudoNativeCore";
@@ -388,7 +396,7 @@ KernelAction disableKernelComponent()
     return result;
 }
 
-KernelAction kernelTerminateProcess(quint32 pid)
+KernelAction kernelTerminateProcess(const KernelTerminateTarget& target)
 {
     KernelAction result;
 
@@ -401,7 +409,15 @@ KernelAction kernelTerminateProcess(quint32 pid)
     }
 
     SnTerminateRequest request{};
-    request.Pid = pid;
+    request.Pid = target.pid;
+    request.CreateTimeQuad = target.createTimeQuad > 0 ? ULONGLONG(target.createTimeQuad) : 0ULL;
+    // 映像名只取短名，最多 15 个 ASCII/ANSI 字符（驱动侧按 ANSI 短名比较）
+    if (!target.imageName.isEmpty()) {
+        const QByteArray name = QFileInfo(target.imageName).fileName().toLatin1().left(15);
+        memcpy(request.ImageName, name.constData(), size_t(name.size()));
+        request.ImageName[name.size()] = '\0';
+    }
+
     SnTerminateResponse response{};
     DWORD returned = 0;
 
@@ -417,9 +433,29 @@ KernelAction kernelTerminateProcess(quint32 pid)
     }
 
     result.ntstatus = response.Status;
+    if (response.PidReused != 0 || (response.VerifyFlags & kVerifyPidReused) != 0) {
+        result.win32Error = ERROR_INVALID_PARAMETER;
+        result.message = QStringLiteral(
+            "内核拒绝：PID %1 已复用（创建时间/映像名与界面里的目标不符），未执行任何终止。")
+                             .arg(response.TerminatedPid);
+        return result;
+    }
+
     if (response.Status == 0) {
         result.ok = true;
-        result.message = QStringLiteral("内核组件已终止 PID %1。").arg(response.TerminatedPid);
+        QString verified;
+        if ((response.VerifyFlags & kVerifyTimeOk) != 0)
+            verified += QStringLiteral("创建时间");
+        if ((response.VerifyFlags & kVerifyNameOk) != 0)
+            verified += verified.isEmpty() ? QStringLiteral("映像名") : QStringLiteral(" + 映像名");
+        result.message = QStringLiteral("内核组件已终止 PID %1（已核对 %2）。")
+                             .arg(response.TerminatedPid)
+                             .arg(verified.isEmpty() ? QStringLiteral("准入白名单") : verified);
+    } else if (static_cast<quint32>(response.Status) == 0xC00000BBu) { // STATUS_NOT_SUPPORTED
+        result.message =
+            QStringLiteral("内核组件不支持创建时间校验（ABI 低于 4，PID %1 未终止）。"
+                           "请重新构建并部署 SudoNativeCore.sys。")
+                .arg(response.TerminatedPid);
     } else {
         result.message = QStringLiteral("内核返回 NTSTATUS %1（PID %2）。")
                              .arg(NativeApi::ntstatusText(response.Status))
