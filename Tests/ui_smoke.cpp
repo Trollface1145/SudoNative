@@ -28,6 +28,7 @@
 #include "Core/Settings.h"
 #include "Core/Types.h"
 #include "UI/HexEditView.h"
+#include "UI/ChartWidget.h"
 #include "UI/MainWindow.h"
 #include "UI/NavBar.h"
 #include "UI/MemoryEditorDialog.h"
@@ -396,6 +397,35 @@ int main(int argc, char** argv)
                    .arg(ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
         if (!ok)
             ++failures;
+
+        // 趋势卡片不许互相压盖：容器高度被写死得比"行数 × 最小卡片高"还矮时，
+        // 布局会把第二行往上挪、卡片保持最小高度，画面上就是两行卡片叠在一起。
+        {
+            const QList<Sn::TrendChart*> charts = page->findChildren<Sn::TrendChart*>();
+            int visibleCharts = 0;
+            bool overlapped = false;
+            for (int a = 0; a < charts.size(); ++a) {
+                if (!charts.at(a)->isVisible())
+                    continue;
+                ++visibleCharts;
+                for (int b = a + 1; b < charts.size(); ++b) {
+                    if (!charts.at(b)->isVisible())
+                        continue;
+                    if (charts.at(a)->parentWidget() != charts.at(b)->parentWidget())
+                        continue;
+                    if (charts.at(a)->geometry().intersects(charts.at(b)->geometry()))
+                        overlapped = true;
+                }
+            }
+            if (visibleCharts > 0) {
+                out << QStringLiteral("    charts=%1 overlap=%2 %3\n")
+                           .arg(visibleCharts)
+                           .arg(overlapped ? QStringLiteral("yes") : QStringLiteral("no"))
+                           .arg(overlapped ? QStringLiteral("FAIL") : QStringLiteral("OK"));
+                if (overlapped)
+                    ++failures;
+            }
+        }
         if (!outputDir.isEmpty() && !shot.isNull()) {
             QDir().mkpath(outputDir);
             shot.save(QDir(outputDir).filePath(QStringLiteral("page_%1.png").arg(index)));

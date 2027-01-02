@@ -13,7 +13,7 @@ namespace Sn {
 TrendChart::TrendChart(QWidget* parent)
     : QWidget(parent)
 {
-    setMinimumHeight(132);
+    setMinimumHeight(MinimumCardHeight);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_color = Theme::accentStart();
     setAttribute(Qt::WA_OpaquePaintEvent, false);

@@ -74,6 +74,7 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 期望：`sn_smoke` 全部通过（进程采样、保护规则、树顺序、审计写入、驱动/TCP 查询）。
+`SnUiSmoke` 逐页打印 `charts=<张数> overlap=<yes|no>`：趋势卡片一律不许互相压盖——容器高度小于「行数 × `TrendChart::MinimumCardHeight`」时，布局会把第二行顶进第一行（进程页的「选中进程」曾压住「整机」那排）。
 
 ## 7. V2 验收（0.2.0-alpha）
 

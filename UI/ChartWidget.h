@@ -13,6 +13,10 @@ class TrendChart : public QWidget
     Q_OBJECT
 
 public:
+    // 卡片的最小高度：标题 + 数值 + 三档刻度 + 折线区，压到这个值以下就会互相压盖，
+    // 所以任何摆放卡片的容器都必须按"行数 × 本值 + 行间距"给最小高度，不许再写死更小的上限。
+    static constexpr int MinimumCardHeight = 132;
+
     enum class Unit {
         Percent,     // 0 ~ 100%
         Megabytes,   // 动态上限

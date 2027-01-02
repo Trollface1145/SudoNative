@@ -247,8 +247,14 @@ void ProcessPage::buildUi()
     chartGrid->addWidget(m_processDiskChart, 1, 2);
     for (int column = 0; column < 3; ++column)
         chartGrid->setColumnStretch(column, 1);
-    chartArea->setMinimumHeight(196);
-    chartArea->setMaximumHeight(206);
+
+    // 两行卡片：不允许再写死 196/206 那种单行时代的高度。容器比 QGridLayout 的最小高度还矮时，
+    // 网格会把第二行往上挪、卡片却保持 132 的最小高度，结果就是"选中进程"那行压住"整机"那行。
+    constexpr int chartRows = 2;
+    const int chartMinHeight = chartRows * TrendChart::MinimumCardHeight
+                               + (chartRows - 1) * chartGrid->verticalSpacing();
+    chartArea->setMinimumHeight(chartMinHeight);
+    chartArea->setMaximumHeight(chartMinHeight + 24);
     root->addWidget(chartArea);
 
     // ---------------- 状态行 ----------------

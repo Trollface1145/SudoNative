@@ -76,6 +76,8 @@ build\bin\Release\SnUiSmoke.exe -o build\ui_real
 ```
 
 Expected: `SnSmoke` all green; `SnUiSmoke` reports "all pages passed" and writes `page_0..page_8.png`.
+Each page also prints `charts=<n> overlap=<yes|no>`: trend cards must never overlap, because a container
+shorter than `rows × TrendChart::MinimumCardHeight` makes the layout push the second row up into the first one.
 
 ## 7. V2 acceptance (0.2.0-alpha)
 
