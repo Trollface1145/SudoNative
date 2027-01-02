@@ -562,9 +562,17 @@ void ShadowDiffPage::buildUi()
             emit jumpToProcess(pid);
     });
 
-    refreshKernelView();
     setBusy(false);
     updateBaselineLabel();
+}
+
+void ShadowDiffPage::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (m_loading)
+        return;
+    m_loading = true;
+    refreshKernelView();
 }
 
 // ============================================================ 采集

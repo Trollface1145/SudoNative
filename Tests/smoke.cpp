@@ -25,6 +25,7 @@
 #include "Core/IntegrityActions.h"
 #include "Core/KernelLink.h"
 #include "Core/KernelMonitor.h"
+#include "Core/Language.h"
 #include "Core/DebugSession.h"
 #include "Core/NativeApi.h"
 #include "Core/NetExtra.h"
@@ -1206,6 +1207,35 @@ int main(int argc, char** argv)
         check(restored.quickChips == backup.quickChips,
               QStringLiteral("个性化：测试结束后恢复原配置"),
               restored.quickChips.join(QLatin1Char('/')));
+    }
+
+    // ---- 界面语言词典：只翻命中的静态文案，路径/数值原样不动 ----
+    {
+        const Sn::Language::Ui original = Sn::Language::current();
+        Sn::Language::setCurrent(Sn::Language::Ui::English);
+        check(Sn::Language::t(QStringLiteral("主页")) == QStringLiteral("Home"),
+              QStringLiteral("语言：中文原文在英文模式下翻成英文"), Sn::Language::t(QStringLiteral("主页")));
+        check(Sn::Language::t(QStringLiteral("行星齿轮变速箱：未知串")) == QStringLiteral("行星齿轮变速箱：未知串"),
+              QStringLiteral("语言：词典里没有的串保持原样"));
+        check(Sn::Language::retranslate(QStringLiteral("文件说明")) == QStringLiteral("Description"),
+              QStringLiteral("语言：retranslate 在英文模式下把中文控件文案换掉"),
+              Sn::Language::retranslate(QStringLiteral("文件说明")));
+        check(Sn::Language::retranslate(QStringLiteral("Description")) == QStringLiteral("Description"),
+              QStringLiteral("语言：已经是英文的文案不会被二次改写"));
+        check(Sn::Language::t(QStringLiteral("已显示")) == QStringLiteral("Shown"),
+              QStringLiteral("语言：个性化 chip 状态有英文"));
+        check(Sn::Language::t(QStringLiteral("文件说明")) == QStringLiteral("Description"),
+              QStringLiteral("语言：进程表头进词典"));
+
+        Sn::Language::setCurrent(Sn::Language::Ui::Chinese);
+        check(Sn::Language::t(QStringLiteral("主页")) == QStringLiteral("主页"),
+              QStringLiteral("语言：中文模式下不翻译"));
+        check(Sn::Language::retranslate(QStringLiteral("Home")) == QStringLiteral("主页"),
+              QStringLiteral("语言：切回中文时英文文案能反查回中文"),
+              Sn::Language::retranslate(QStringLiteral("Home")));
+        check(Sn::AppSettings::uiLanguage() == 0, QStringLiteral("语言：选择落盘到设置"),
+              QString::number(Sn::AppSettings::uiLanguage()));
+        Sn::Language::setCurrent(original);
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

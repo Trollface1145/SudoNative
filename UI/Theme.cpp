@@ -232,9 +232,10 @@ QPushButton[nav="true"] {
     background-color: transparent;
     border: none;
     border-radius: 8px;
-    padding: 7px 8px;
+    padding: 6px 6px;
     color: #475569;
     font-weight: 500;
+    font-size: 11px;
 }
 
 QPushButton[nav="true"]:hover {

@@ -9,17 +9,19 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QRadialGradient>
-#include <QSplashScreen>
 #include <QStyleFactory>
 #include <QThread>
 #include <QTimer>
 
+#include "Core/KernelLink.h"
+#include "Core/Language.h"
 #include "Core/Privilege.h"
 #include "Core/Settings.h"
 #include "Core/Types.h"
 #include "UI/Dialogs.h"
 #include "UI/GlassHelper.h"
 #include "UI/MainWindow.h"
+#include "UI/SplashView.h"
 #include "UI/StartupDialog.h"
 #include "UI/Theme.h"
 
@@ -148,14 +150,7 @@ QPixmap buildSplashPixmap()
                      Qt::AlignHCenter | Qt::AlignVCenter,
                      QStringLiteral(SN_VERSION_STRING));
 
-    // 左下加载文案
-    QFont statusFont = Sn::Theme::applicationFont();
-    statusFont.setPixelSize(12);
-    painter.setFont(statusFont);
-    painter.setPen(QColor(0x8A, 0x9B, 0xAD));
-    painter.drawText(QRect(24, kSplashHeight - 40, 320, 20),
-                     Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("正在加载功能模块…"));
-
+    // 左下原来那行固定的“正在加载功能模块…”删掉：启动页现在显示真实步骤清单
     // 右下版权
     painter.setPen(QColor(0x5C, 0x6C, 0x7E));
     painter.drawText(QRect(kSplashWidth - 320, kSplashHeight - 40, 296, 20),
@@ -183,6 +178,8 @@ int main(int argc, char** argv)
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.ico")));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     app.setFont(Sn::Theme::applicationFont());
+    Sn::Language::setCurrent(Sn::AppSettings::uiLanguage() == 1 ? Sn::Language::Ui::English
+                                                                : Sn::Language::Ui::Chinese);
     Sn::Theme::setDarkMode(Sn::AppSettings::darkMode());
     app.setStyleSheet(Sn::Theme::globalStyleSheet(Sn::AppSettings::opacityPercent(),
                                                    Sn::AppSettings::scalePercent()));
@@ -209,46 +206,94 @@ int main(int argc, char** argv)
     const bool serverReady = server.listen(serverName);
 
     // ---------------- 首次启动使用警告 ----------------
+    // 离线截图/自检钩子：设了 SN_SPLASH_DUMP 或 SN_STARTUP_AUTO 时按默认选项直接放行，
+    // 不然启动向导会一直等人点，启动页根本走不到出图那一步。
+    const QString splashDump = qEnvironmentVariable("SN_SPLASH_DUMP");
+    const bool autoStart = !splashDump.isEmpty() || qEnvironmentVariableIsSet("SN_STARTUP_AUTO");
+
     if (!Sn::AppSettings::warningAccepted()) {
-        bool accepted = false;
-        if (!Sn::Dialogs::showUsageWarning(nullptr, &accepted))
-            return 0;
-        if (!accepted)
-            return 0;
-        Sn::AppSettings::setWarningAccepted(true);
+        if (autoStart) {
+            // 自检跑不动交互，先当作已接受，但不落盘（下次真人启动还会问）
+        } else {
+            bool accepted = false;
+            if (!Sn::Dialogs::showUsageWarning(nullptr, &accepted))
+                return 0;
+            if (!accepted)
+                return 0;
+            Sn::AppSettings::setWarningAccepted(true);
+        }
     }
 
     // ---------------- 启动菜单（分辨率 / 模式选择，先出来） ----------------
     Sn::StartupDialog startup(Sn::queryPrivilegeStatus().isElevated);
-    const int dialogResult = startup.exec();
-    if (dialogResult != QDialog::Accepted)
-        return 0;
+    Sn::Language::applyTo(&startup);
+    if (autoStart) {
+        startup.accept();
+    } else {
+        const int dialogResult = startup.exec();
+        if (dialogResult != QDialog::Accepted)
+            return 0;
+    }
 
+    // ---------------- 启动页：按真实阶段推进 ----------------
+    // 每个步骤都对应一段真做的工作，不再只是一个 700ms 的空转等待
+    QElapsedTimer startupClock;
+    startupClock.start();
+
+    Sn::SplashView splash(buildSplashPixmap());
+    splash.setSteps({
+        QStringLiteral("读取配置"),
+        QStringLiteral("应用主题与语言"),
+        QStringLiteral("检测权限与内核组件"),
+        QStringLiteral("构建主窗口与页面"),
+        QStringLiteral("采集首帧进程快照"),
+        QStringLiteral("就绪"),
+    });
+    splash.show();
+    app.processEvents();
+
+    // 1. 读取配置：启动向导的选择落盘，个性化外观在窗口构建后统一套用
+    splash.enterStep(0);
     Sn::AppSettings::setScalePercent(startup.scalePercent());
     Sn::AppSettings::setWindowPreset(startup.windowPreset());
     Sn::AppSettings::setDarkMode(startup.darkMode());
     Sn::AppSettings::setStartupFullMode(startup.fullMode());
+    app.processEvents();
+
+    // 2. 应用主题与语言
+    splash.enterStep(1);
     Sn::Theme::setDarkMode(startup.darkMode());
     app.setStyleSheet(Sn::Theme::globalStyleSheet(Sn::AppSettings::opacityPercent(),
                                                   Sn::AppSettings::scalePercent()));
-
-    // ---------------- 启动页（选好之后才播，播完进主界面） ----------------
-    QSplashScreen splash(buildSplashPixmap());
-    splash.setWindowFlag(Qt::WindowStaysOnTopHint, true);
-    splash.show();
     app.processEvents();
+
+    // 3. 检测权限与内核组件（真去查令牌与驱动服务状态）
+    splash.enterStep(2);
     {
-        QElapsedTimer timer;
-        timer.start();
-        while (timer.elapsed() < 700) {
-            app.processEvents();
-            QThread::msleep(15);
-        }
+        const Sn::PrivilegeStatus privilege = Sn::queryPrivilegeStatus();
+        const Sn::KernelStatus kernel = Sn::queryKernelStatus();
+        QStringList bits;
+        bits << (privilege.isElevated ? QStringLiteral("管理员会话")
+                                      : QStringLiteral("普通权限会话"));
+        bits << (kernel.serviceRunning ? QStringLiteral("驱动运行中")
+                                       : (kernel.serviceExists ? QStringLiteral("驱动已注册未运行")
+                                                               : QStringLiteral("驱动未部署")));
+        bits << (kernel.testSigning ? QStringLiteral("测试签名开")
+                                    : QStringLiteral("测试签名关"));
+        splash.setNote(bits.join(QStringLiteral(" · ")));
     }
+    app.processEvents();
+
+    // 4. 构建主窗口与页面（构造过程会回报百分比）
+    splash.enterStep(3);
+    const auto onBuildProgress = [&splash](const QString& step, int percent) {
+        splash.setNote(QStringLiteral("%1 · %2%").arg(step).arg(percent));
+        QCoreApplication::processEvents();
+    };
 
     const bool startFull = startup.fullMode();
-
-    Sn::MainWindow window(startFull);
+    Sn::MainWindow window(startFull, nullptr, onBuildProgress);
+    app.processEvents();
 
     if (serverReady) {
         QObject::connect(&server, &QLocalServer::newConnection, &window, [&server, &window]() {
@@ -260,12 +305,43 @@ int main(int argc, char** argv)
         });
     }
 
+    // 5. 采集首帧进程快照：采样器是独立线程，等它送到为止（上限 1.5 秒，超时也照常进界面）
+    splash.enterStep(4);
+    QString snapshotNote;
+    {
+        QElapsedTimer wait;
+        wait.start();
+        while (!window.hasFirstSnapshot() && wait.elapsed() < 1500) {
+            app.processEvents();
+            QThread::msleep(15);
+        }
+        snapshotNote = window.hasFirstSnapshot()
+                           ? QStringLiteral("已枚举 %1 个进程").arg(window.processCount())
+                           : QStringLiteral("首帧仍在采样，界面先出来（不阻塞）");
+        splash.setNote(snapshotNote);
+    }
+
+    // 6. 就绪：所有步骤完成，最后一行写「进程数 + 启动耗时」
+    splash.enterStep(5,
+                     QStringLiteral("%1 · 启动耗时 %2 ms")
+                         .arg(snapshotNote)
+                         .arg(QString::number(startupClock.elapsed())));
+    app.processEvents();
+    splash.completeAll();
+    app.processEvents();
+
+    const QString dumpPath = qEnvironmentVariable("SN_SPLASH_DUMP");
+    if (!dumpPath.isEmpty())
+        splash.grab().save(dumpPath, "PNG");
+
+    // 主界面已经出来，再让启动页退场，避免中间出现空白帧
     window.show();
     Sn::Glass::applyBackdrop(&window);
-
-    // 主界面已经出来，再让启动页淡出，避免中间出现空白帧
-    splash.finish(&window);
+    app.processEvents();
     splash.close();
+    // 自检模式只为了把启动页抓成图，主界面起来就退出，别留下来占单实例锁
+    if (autoStart)
+        return 0;
 
     return app.exec();
 }

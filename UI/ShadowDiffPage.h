@@ -34,6 +34,10 @@ signals:
     void jumpToProcess(quint32 pid);
     void userMessage(const QString& message);
 
+protected:
+    // 内核视图查询（IOCTL + EnumDeviceDrivers）首次显示再做：构造期跑它要多花 0.7 秒
+    void showEvent(QShowEvent* event) override;
+
 private:
     void buildUi();
     void startCapture();
@@ -76,6 +80,7 @@ private:
     std::shared_ptr<std::atomic<bool>> m_cancelFlag;
     qint64 m_captureStartedMs = 0;
     bool m_capturing = false;
+    bool m_loading = false;
     bool m_baselineLoaded = false;
     QAbstractTableModel* m_processModel = nullptr;
     QAbstractTableModel* m_kernelProcessModel = nullptr;

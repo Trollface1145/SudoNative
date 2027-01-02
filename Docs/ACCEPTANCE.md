@@ -1,6 +1,8 @@
-# Acceptance checklist (V0.3.8-Assessment)
+# Acceptance checklist (V0.3.9)
 
 > 中文: [ACCEPTANCE.zh.md](ACCEPTANCE.zh.md)
+
+Stage suffix (`-Build` / `-Alpha` / `-Beta` / `-Assessment` / `-RC` / `-Preview` / `-Release`) is a configure-time choice; wherever a full identifier appears below, read it as `V0.3.9 Build<n>-<yymmdd>-<stage>`.
 
 Derived from the V2 baseline [REQUIREMENTS_V2.md](REQUIREMENTS_V2.md) and the later correction
 rounds. Every item can be checked by hand on the build output.
@@ -369,8 +371,8 @@ Known limits at this stage:
 ## 15. Version identifier consistency
 
 * `SudoNative.exe` -> Properties -> Details: `Product version` equals the string shown on the splash screen
-  and in "About SudoNative" (currently `V0.3.8 Build22-270102-Assessment`), and `File version` is `0.3.8.0`.
-* A freshly created audit log starts with `# SudoNative V0.3.8 Build22-270102-Assessment | opened <ISO time>`
+  and in "About SudoNative" (currently `V0.3.9 Build22-270102-Assessment`), and `File version` is `0.3.9.0`.
+* A freshly created audit log starts with `# SudoNative V0.3.9 Build22-270102-Assessment | opened <ISO time>`
   (covered by the `SnSmoke` check "audit log: version header on a new file").
 * Reconfigure with `-DSN_STAGE=RC` -> all four places (PE, splash, About, audit header) become `...-RC` with no
   other edit; an invalid value such as `-DSN_STAGE=Gamma` stops at configure time.
@@ -400,3 +402,31 @@ Known limits at this stage:
   exist, pass-through attributes, backdrop visibility + glass rule, blur actually changes the composed
   image, accent reaches Theme *and* the stylesheet, chip row rebuild, mask coverage + click-through, and
   that the run restores the user's own appearance.
+## 17. Bilingual UI, splash steps, colour picker, chip check state, startup performance
+
+* Stability -> `行星齿轮变速箱`: the warning card above the target-multiplier row shows **all four**
+  lines of the `内核身份写入 CPU 频率寄存器` text; the card sits in a scroll area, so a narrow window
+  never clips the prose into one line (`SnUiSmoke` measures the first label's required height with
+  `QFontMetrics::boundingRect`, and saves `page_8_tab1.png`).
+* Splash screen: it lists six steps and ticks them one by one — `读取配置` / `应用主题与语言` /
+  `检测权限与内核组件` / `构建主窗口与页面` / `采集首帧进程快照` / `就绪`. Step 3 prints the real
+  privilege and driver state, step 4 the build percentage, the last line the process count and the
+  measured startup time. `SN_SPLASH_DUMP=<png>` reproduces the finished frame; the old
+  `正在加载模块...` filler line is gone.
+* Colour picker: `个性化 -> 自定义...` opens the built-in dialog (SV square, hue bar, `#RRGGBB` box,
+  before / after swatches). Every label follows the UI language, so the Chinese build shows
+  `确定 / 取消` instead of Qt's English `OK / Cancel` (`SnSmoke` / `SnUiSmoke` assert both spellings).
+* Custom chips: an unchecked row shows a hollow box plus `隐藏`, a checked row a filled accent square
+  with a white tick plus `已显示`; toggling one immediately adds / removes that chip on the right of the
+  top bar, and no chip appears while its box is unchecked (`personalize_chips.png`).
+* Language: `Menu -> Language -> English` switches the whole chrome without a restart (top bar, menu,
+  status bar, page titles, process table headers, personalization page, picker, settings, wizard,
+  splash, tool tabs); `中文` switches back. The choice survives a restart via `[ui] language`.
+* Top-bar width: with two quick chips on, the bar measures 1106 px (Chinese) / 1259 px (English)
+  against the 1262 px usable width of a 1280-wide screen, with 0 elided nav labels; `SnUiSmoke` fails
+  if either exceeds the budget (`SnUiSmoke -en` renders the English screenshots).
+* Startup performance: to "ready" went from 18.9 s to about **4.5 s** (whole process ~5.6 s including
+  the splash). `SN_STARTUP_TRACE=1` prints per-stage timings; `applyAppearance` / `applyPersonalization`
+  must stay in the tens of milliseconds because an unchanged stylesheet is not re-applied.
+* Regression guard: `SnSmoke` still ends with `结果：全部通过（失败 0 项）`, and `SnUiSmoke -light`
+  ends with `结果：全部页面通过` in both `-zh` and `-en`.

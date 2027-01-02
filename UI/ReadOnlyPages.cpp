@@ -344,9 +344,21 @@ SystemDebugPage::SystemDebugPage(QWidget* parent)
         m_summary->setText(reason);
     });
 
+    // 重活（进程枚举 / 内核模块 / WMI+ETW 快照）留到第一次显示时再做，
+    // 构造函数里跑这三样会把启动拖 4 秒。
+}
+
+void SystemDebugPage::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (!m_firstShow)
+        return;
+    m_firstShow = false;
     reloadProcessList();
     refresh();
     refreshKernelModules();
+    refreshWmi();
+    refreshEtw();
 }
 
 QWidget* SystemDebugPage::buildWmiTab()
@@ -377,7 +389,6 @@ QWidget* SystemDebugPage::buildWmiTab()
     layout->addWidget(m_wmiText, 1);
 
     connect(refreshButton, &QPushButton::clicked, this, &SystemDebugPage::refreshWmi);
-    refreshWmi();
     return tab;
 }
 
@@ -408,7 +419,6 @@ QWidget* SystemDebugPage::buildEtwTab()
     layout->addWidget(m_etwTable, 1);
 
     connect(refreshButton, &QPushButton::clicked, this, &SystemDebugPage::refreshEtw);
-    refreshEtw();
     return tab;
 }
 
@@ -836,16 +846,30 @@ StabilityPage::StabilityPage(QWidget* parent)
     stressOuter->addWidget(stressScroll);
 
     // 变速箱页：内容本体直接嵌进二级菜单，不再只是一个按钮
+    // 整页进滚动区：警告卡片是四行长文，窗口一矮就会被压成一行半（文字被裁）
     auto* gearPage = new QWidget(stack);
-    auto* gearLayout = new QVBoxLayout(gearPage);
-    gearLayout->setContentsMargins(0, 8, 0, 0);
+    auto* gearOuter = new QVBoxLayout(gearPage);
+    gearOuter->setContentsMargins(0, 0, 0, 0);
+    gearOuter->setSpacing(0);
+
+    auto* gearScroll = new QScrollArea(gearPage);
+    gearScroll->setWidgetResizable(true);
+    gearScroll->setFrameShape(QFrame::NoFrame);
+    gearScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    gearScroll->viewport()->setAutoFillBackground(false);
+    auto* gearContent = new QWidget(gearScroll);
+    gearContent->setObjectName(QStringLiteral("PageRoot"));
+    auto* gearLayout = new QVBoxLayout(gearContent);
+    gearLayout->setContentsMargins(0, 8, 0, 8);
     gearLayout->setSpacing(8);
     gearLayout->addWidget(hintLabel(
         QStringLiteral("行星齿轮变速箱：经 SudoNativeCore.sys 的白名单 MSR 通道读写 IA32_PERF_CTL / "
                        "IA32_HWP_REQUEST，内核身份调高或调低系统时钟。写入前有警告确认，随时可恢复默认。"),
-        gearPage));
-    auto* gearPanel = new GearboxPanel(gearPage);
+        gearContent));
+    auto* gearPanel = new GearboxPanel(gearContent);
     gearLayout->addWidget(gearPanel, 1);
+    gearScroll->setWidget(gearContent);
+    gearOuter->addWidget(gearScroll);
 
     stack->addWidget(stressPage);
     stack->addWidget(gearPage);
@@ -2241,6 +2265,14 @@ HookDriverPage::HookDriverPage(QWidget* parent)
     root->addWidget(m_table, 1);
 
     connect(refreshButton, &QPushButton::clicked, this, &HookDriverPage::refresh);
+}
+
+void HookDriverPage::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (!m_firstShow)
+        return;
+    m_firstShow = false;
     refresh();
     refreshKernelStatus();
 }

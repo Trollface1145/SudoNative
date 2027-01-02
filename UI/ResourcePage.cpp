@@ -161,6 +161,21 @@ ResourcePage::ResourcePage(QWidget* parent)
     refreshNow();
 }
 
+void ResourcePage::setPageActive(bool active)
+{
+    if (!m_timer)
+        return;
+    if (active) {
+        if (!m_timer->isActive()) {
+            m_timer->start();
+            refreshNow();
+        }
+    } else if (m_timer->isActive()) {
+        // 资源页不可见时停表：CPU/磁盘/网络计数器采样本身要进内核，白跑没意义
+        m_timer->stop();
+    }
+}
+
 void ResourcePage::buildUi()
 {
     auto* root = new QVBoxLayout(this);

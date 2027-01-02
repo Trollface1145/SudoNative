@@ -57,6 +57,12 @@ private:
     quint32 selectedPid() const;
     void appendRow(const QString& kind, const QString& object, const QString& detail);
 
+protected:
+    // 首次显示时才做重活（枚举进程 + 内核模块 + WMI/ETW 快照）：
+    // 构造函数里跑这三样会把启动拖 4 秒，用户根本还没点进这一页。
+    void showEvent(QShowEvent* event) override;
+
+private:
     QComboBox* m_pidCombo = nullptr;
     QTableWidget* m_table = nullptr;
     QLabel* m_summary = nullptr;
@@ -70,6 +76,7 @@ private:
     QPushButton* m_liveDebugButton = nullptr;
     DebugSession* m_session = nullptr;
     int m_eventCount = 0;
+    bool m_firstShow = true;
 };
 
 // 稳定性（旧称“实验性”）：故障注入入口 + 驱动管理（只写代码、不测试）
@@ -173,6 +180,10 @@ public:
     void setKernelAllowed(bool allowed);
     void refreshKernelStatus();
 
+protected:
+    // 驱动枚举走 SCM/WMI，首次显示再做，别拖启动
+    void showEvent(QShowEvent* event) override;
+
 private:
     void handleKernelEnable();
     void handleKernelDisable();
@@ -190,6 +201,7 @@ private:
     QPushButton* m_kernelStopButton = nullptr;
     QPushButton* m_hookRollbackButton = nullptr;
     bool m_kernelAllowed = false;
+    bool m_firstShow = true;
 
     quint32 m_patchPid = 0;
     quint64 m_patchAddress = 0;

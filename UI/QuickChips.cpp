@@ -3,6 +3,7 @@
 #include <QHBoxLayout>
 #include <QToolButton>
 
+#include "Core/Language.h"
 #include "Core/Personalization.h"
 
 namespace Sn {
@@ -30,14 +31,14 @@ void QuickChips::setChips(const QStringList& ids)
     m_ids = ids;
 
     for (const QString& id : ids) {
-        const QString label = Personalization::quickChipLabel(id);
+        const QString label = Language::t(Personalization::quickChipLabel(id));
         if (label.isEmpty())
             continue;
         auto* button = new QToolButton(this);
         button->setText(label);
         button->setProperty("quick", true);
         button->setProperty("chipId", id);
-        button->setToolTip(QStringLiteral("自定义控件：%1").arg(label));
+        button->setToolTip(Language::t(QStringLiteral("自定义控件：%1")).arg(label));
         button->setCursor(Qt::PointingHandCursor);
         button->setAutoRaise(true);
         connect(button, &QToolButton::clicked, this, [this, id]() { emit chipTriggered(id); });

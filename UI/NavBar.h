@@ -36,6 +36,9 @@ public:
 
     QWidget* rightArea() const { return m_rightArea; }
 
+    // 语言切换后重刷一级/二级按钮文案（内部存的是中文原文，显示时过词典）
+    void applyLanguage();
+
 signals:
     void navigationChanged(int index);
 

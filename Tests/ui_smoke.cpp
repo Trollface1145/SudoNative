@@ -1,6 +1,10 @@
 // UI 冒烟测试：离屏创建主窗口并把每个页面都切一遍，验证 9 个页面能构造、能绘制、不崩。
 // 用法：SnUiSmoke.exe [-o 输出目录]，默认只打印结果，退出码 = 失败页面数（0 为全部通过）。
 #include <QApplication>
+#include <QStyleFactory>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QFontDatabase>
 #include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -32,10 +36,14 @@
 #include "Core/Personalization.h"
 #include "Core/ProcessSampler.h"
 #include "Core/Settings.h"
+#include "Core/Language.h"
 #include "Core/Types.h"
 #include "UI/BackdropLayer.h"
 #include "UI/HexEditView.h"
 #include "UI/ChartWidget.h"
+#include "UI/ColorPickerDialog.h"
+#include <QLineEdit>
+#include <QAbstractButton>
 #include "UI/MainWindow.h"
 #include "UI/NavBar.h"
 #include "UI/MemoryEditorDialog.h"
@@ -71,6 +79,20 @@ int main(int argc, char** argv)
     QTextStream out(stdout);
     out.setEncoding(QStringConverter::Utf8);
 
+    // -en：按英文界面出图（先落设置，MainWindow 构造时会读它）
+    if (args.contains(QStringLiteral("-en")))
+        Sn::AppSettings::setUiLanguage(1);
+    else if (args.contains(QStringLiteral("-zh")))
+        Sn::AppSettings::setUiLanguage(0);
+
+    // 字体和真实主程序保持一致：不设的话这里默认是「Sans Serif」这种不存在的族，
+    // 抓出来的图里西文会变成一串方块，跟用户看到的样子完全不是一回事。
+    // 顺序也要跟 main() 一样：先 Fusion 样式、再字体、然后全局样式表。
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setFont(Sn::Theme::applicationFont());
+    app.setStyleSheet(Sn::Theme::globalStyleSheet(Sn::AppSettings::opacityPercent(),
+                                                  Sn::AppSettings::scalePercent()));
+
     // 只读模式启动：避免测试过程触发内核组件部署等写操作
     out << "开始构造主窗口…\n";
     out.flush();
@@ -83,6 +105,30 @@ int main(int argc, char** argv)
     if (!stack) {
         out << "FAIL 未找到主页面堆栈\n";
         return 99;
+    }
+
+    // 字体自检：英文界面出现「方块」时先看这里——字形是否存在、实际用的是哪个字体
+    {
+        const QFont appFont = QApplication::font();
+        const QFontInfo info(appFont);
+        const QFontMetrics metrics(appFont);
+        out << QStringLiteral("字体：请求=%1 实际=%2 · 有 H 字形=%3 · 有汉字形=%4 · 行高=%5\n")
+                   .arg(appFont.family(), info.family())
+                   .arg(metrics.inFont(u'H') ? QStringLiteral("是") : QStringLiteral("否"))
+                   .arg(metrics.inFont(QChar(0x4E2D)) ? QStringLiteral("是") : QStringLiteral("否"))
+                   .arg(metrics.height());
+        const QStringList families = QFontDatabase::families();
+        QStringList hits;
+        for (const QString& wanted : { QStringLiteral("Segoe UI Variable Text"),
+                                       QStringLiteral("Microsoft YaHei UI"),
+                                       QStringLiteral("Microsoft YaHei"),
+                                       QStringLiteral("Segoe UI") }) {
+            if (families.contains(wanted))
+                hits << wanted;
+        }
+        out << QStringLiteral("字族：系统 %1 个 · 命中 %2\n")
+                   .arg(families.size())
+                   .arg(hits.isEmpty() ? QStringLiteral("（无）") : hits.join(QLatin1Char('/')));
     }
 
     QString outputDir;
@@ -116,6 +162,9 @@ int main(int argc, char** argv)
         for (int index = 0; coversAll && index < mapped.size(); ++index)
             coversAll = mapped.at(index) == index;
 
+        out << QStringLiteral("导航文案：%1 · 首个按钮 utf8=%2\n")
+                   .arg(navTitles.join(QLatin1Char('/')),
+                        QString::fromLatin1(navTitles.value(0).toUtf8().toHex()));
         out << QStringLiteral("一级导航：%1 个 / 被裁字 %2 个 / 最右边界 %3 px / 窗口宽 %4 px\n")
                    .arg(navTitles.size())
                    .arg(clipped)
@@ -132,9 +181,11 @@ int main(int argc, char** argv)
         }
 
         // 分组入口：点一级按钮落到组首页，点二级菜单切到组内其它页面
+        // 按当前界面语言取标题（英文界面下按钮文案是英文）
         if (navBar) {
-            const QStringList groups = { QStringLiteral("分析"), QStringLiteral("体检"),
-                                         QStringLiteral("稳定性") };
+            const QStringList groups = { Sn::Language::retranslate(QStringLiteral("分析")),
+                                         Sn::Language::retranslate(QStringLiteral("体检")),
+                                         Sn::Language::retranslate(QStringLiteral("稳定性")) };
             for (const QString& title : groups) {
                 QPushButton* top = nullptr;
                 for (QPushButton* button : window.findChildren<QPushButton*>()) {
@@ -461,6 +512,74 @@ int main(int argc, char** argv)
                     if (!rowShot.isNull())
                         rowShot.save(QDir(outputDir).filePath(
                             QStringLiteral("page_%1_selected_row.png").arg(index)));
+                }
+            }
+
+            // 稳定性首页内嵌「压力源 / 变速箱」两页：两块都得能看，
+            // 且变速箱那张警告卡片必须是多行完整显示，不能被压成一行半（曾出现文字被裁）。
+            {
+                QTabBar* inner = nullptr;
+                for (QTabBar* bar : page->findChildren<QTabBar*>()) {
+                    for (int i = 0; i < bar->count(); ++i) {
+                        if (bar->tabText(i).contains(QStringLiteral("变速箱")))
+                            inner = bar;
+                    }
+                }
+                if (inner) {
+                    QStringList tabNames;
+                    for (int tab = 0; tab < inner->count(); ++tab)
+                        tabNames << inner->tabText(tab);
+                    out << QStringLiteral("    稳定性内页：%1\n").arg(tabNames.join(QStringLiteral(" / ")));
+
+                    for (int tab = 0; tab < inner->count(); ++tab) {
+                        inner->setCurrentIndex(tab);
+                        for (int tick = 0; tick < 12; ++tick) {
+                            QThread::msleep(20);
+                            app.processEvents();
+                        }
+                        if (!outputDir.isEmpty()) {
+                            const QPixmap tabShot = page->grab();
+                            if (!tabShot.isNull())
+                                tabShot.save(QDir(outputDir).filePath(
+                                    QStringLiteral("page_%1_tab%2.png").arg(index).arg(tab)));
+                        }
+                    }
+
+                    // 变速箱页：长文案标签的高度必须够放完它的 sizeHint，矮一截就是被压裁
+                    inner->setCurrentIndex(inner->count() - 1);
+                    for (int tick = 0; tick < 12; ++tick) {
+                        QThread::msleep(20);
+                        app.processEvents();
+                    }
+                    int clippedLabels = 0;
+                    QString firstClipped;
+                    for (QLabel* label : page->findChildren<QLabel*>()) {
+                        if (!label->isVisible() || label->text().size() < 40)
+                            continue;
+                        // 按控件当前宽度算「这段文字至少要几行」，比 height 矮就是被压裁
+                        const QFontMetrics metrics(label->font());
+                        const QRect need = metrics.boundingRect(
+                            QRect(0, 0, qMax(20, label->contentsRect().width()), 10000),
+                            Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, label->text());
+                        if (label->contentsRect().height() + 3 < need.height()) {
+                            ++clippedLabels;
+                            if (firstClipped.isEmpty()) {
+                                firstClipped = QStringLiteral("%1（需 %2 px / 实 %3 px）")
+                                                   .arg(label->text().left(20))
+                                                   .arg(need.height())
+                                                   .arg(label->contentsRect().height());
+                            }
+                        }
+                    }
+                    out << QStringLiteral("    变速箱长文案被压裁：%1 %2%3\n")
+                               .arg(clippedLabels)
+                               .arg(clippedLabels == 0 ? QStringLiteral("OK")
+                                                       : QStringLiteral("FAIL"))
+                               .arg(firstClipped.isEmpty() ? QString()
+                                                           : QStringLiteral("（") + firstClipped
+                                                                 + QStringLiteral("…）"));
+                    if (clippedLabels > 0)
+                        ++failures;
                 }
             }
 
@@ -810,6 +929,23 @@ int main(int argc, char** argv)
             ++failures;
 
         if (partsOk) {
+            // 自定义控件清单在页面下半部分，滚到底再抓一张：勾选态（实心勾 / 空心框）
+            // 只有在这里才看得见，整页截图会被窗口高度截断。
+            if (!outputDir.isEmpty()) {
+                window.findChild<QStackedWidget*>()->setCurrentIndex(15);
+                app.processEvents();
+                if (auto* scroll = page->findChild<QScrollArea*>()) {
+                    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+                    for (int tick = 0; tick < 10; ++tick) {
+                        QThread::msleep(20);
+                        app.processEvents();
+                    }
+                    page->grab().save(QDir(outputDir).filePath(QStringLiteral("personalize_chips.png")));
+                    scroll->verticalScrollBar()->setValue(0);
+                    app.processEvents();
+                }
+            }
+
             // 蒙板/背景层必须吃不到鼠标，否则整窗点不动
             const bool passThrough = backdrop->testAttribute(Qt::WA_TransparentForMouseEvents)
                                      && mask->testAttribute(Qt::WA_TransparentForMouseEvents);
@@ -936,6 +1072,38 @@ int main(int argc, char** argv)
             if (!cleaned)
                 ++failures;
         }
+    }
+
+    // 取色器：自绘对话框必须是中文（Qt 自带的 QColorDialog 在本机没有 zh_CN 翻译，
+    // 全英文界面），顺手留一张图核对版式。
+    {
+        Sn::ColorPickerDialog picker(QColor(0x25, 0x63, 0xEB));
+        picker.show();
+        app.processEvents();
+        QThread::msleep(120);
+        app.processEvents();
+        QStringList buttons;
+        bool hasHex = false;
+        for (QAbstractButton* button : picker.findChildren<QAbstractButton*>())
+            if (button->isVisible())
+                buttons << button->text();
+        for (QLineEdit* edit : picker.findChildren<QLineEdit*>())
+            if (edit->isVisible())
+                hasHex = true;
+        const bool chinese = Sn::Language::current() == Sn::Language::Ui::English
+                                 ? (buttons.contains(QStringLiteral("OK"))
+                                    && buttons.contains(QStringLiteral("Cancel")))
+                                 : (buttons.contains(QStringLiteral("确定"))
+                                    && buttons.contains(QStringLiteral("取消")));
+        out << QStringLiteral("取色器：按钮跟当前语言 %1 · 十六进制输入 %2 · 按钮=%3\n")
+                   .arg(chinese ? QStringLiteral("OK") : QStringLiteral("FAIL"))
+                   .arg(hasHex ? QStringLiteral("OK") : QStringLiteral("FAIL"))
+                   .arg(buttons.join(QLatin1Char('/')));
+        if (!chinese || !hasHex)
+            ++failures;
+        if (!outputDir.isEmpty())
+            picker.grab().save(QDir(outputDir).filePath(QStringLiteral("color_picker.png")));
+        picker.close();
     }
 
     out << "结果：" << (failures == 0 ? "全部页面通过" : QStringLiteral("%1 个页面失败").arg(failures)) << "\n";

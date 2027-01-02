@@ -35,6 +35,8 @@ public:
     QStringList availableChips() const;
     QStringList activeChips() const;
     void resetAll();
+    // 语言切换后重刷清单项与色条文案（其余静态文案由 Language::applyTo 统一处理）
+    void applyLanguage();
 
 signals:
     void appearanceChanged();

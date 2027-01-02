@@ -2,6 +2,8 @@
 
 #include <QMainWindow>
 
+#include <functional>
+
 #include "Core/ActionPolicy.h"
 #include "Core/Privilege.h"
 #include "Core/Types.h"
@@ -44,10 +46,19 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit MainWindow(bool startFullMode, QWidget* parent = nullptr);
+    // progress：启动阶段回调（步骤说明 + 百分比），启动页据此显示真实进度；
+    // 不传就是普通构造，测试与二次实例激活都走这条路。
+    explicit MainWindow(bool startFullMode, QWidget* parent = nullptr,
+                        const std::function<void(const QString&, int)>& progress = {});
     ~MainWindow() override;
 
     void activateFromOtherInstance();
+
+    // 首帧进程快照是否已经到位（启动页用它决定什么时候收尾）
+    bool hasFirstSnapshot() const { return m_firstSnapshot; }
+    int processCount() const { return m_processCount; }
+    // 界面语言切换后重新套用词典（导航、菜单、顶栏、页面静态文案）
+    void applyLanguage();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -55,6 +66,9 @@ protected:
 
 private:
     enum class PickerMode { Process, Inspector };
+
+    void reportProgress(const QString& step, int percent);
+    void setPageActive(int pageIndex);
 
     void buildUi();
     void buildNavActions();
@@ -80,8 +94,7 @@ private:
     void toggleFullMode(bool full);
     void autoLoadKernelComponent();
     void openSettings();
-    void startCrosshair();
-    void startInspectorCrosshair();
+    void startCrosshair();    void startInspectorCrosshair();
     void startPicker(PickerMode mode);
     void refreshPolicy();
     void updateStatusBar();
@@ -90,6 +103,8 @@ private:
     ProcessSampler* m_sampler = nullptr;
     NavBar* m_navBar = nullptr;
     QStackedWidget* m_stack = nullptr;
+    std::function<void(const QString&, int)> m_progress;
+    bool m_firstSnapshot = false;
 
     QLabel* m_permissionChip = nullptr;
     QLabel* m_modeChip = nullptr;

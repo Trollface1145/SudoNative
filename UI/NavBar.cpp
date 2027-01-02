@@ -7,6 +7,8 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "Core/Language.h"
+
 namespace Sn {
 
 NavBar::NavBar(QWidget* parent)
@@ -36,13 +38,13 @@ NavBar::NavBar(QWidget* parent)
 
     auto* titleHolder = new QWidget(topRow);
     titleHolder->setLayout(titleBlock);
-    titleHolder->setMinimumWidth(150);
+    titleHolder->setMinimumWidth(112);
     root->addWidget(titleHolder);
 
     auto* navHolder = new QWidget(topRow);
     m_navLayout = new QHBoxLayout(navHolder);
     m_navLayout->setContentsMargins(0, 0, 0, 0);
-    m_navLayout->setSpacing(4);
+    m_navLayout->setSpacing(3);
     root->addWidget(navHolder);
     root->addStretch(1);
 
@@ -91,7 +93,7 @@ void NavBar::addNavigationItem(int index, const QString& text)
     entry.page = index;
     entry.text = text;
 
-    auto* button = new QPushButton(text, this);
+    auto* button = new QPushButton(Language::t(text), this);
     button->setCheckable(true);
     button->setCursor(Qt::PointingHandCursor);
     button->setProperty("nav", true);
@@ -166,7 +168,7 @@ void NavBar::rebuildSubBar(int pageIndex)
     }
 
     for (const auto& member : m_topButtons.at(topIndex).members) {
-        auto* button = new QPushButton(member.second, m_chipHost);
+        auto* button = new QPushButton(Language::t(member.second), m_chipHost);
         button->setCheckable(true);
         button->setCursor(Qt::PointingHandCursor);
         button->setProperty("subnav", true);
@@ -191,6 +193,15 @@ void NavBar::setCurrentIndex(int index)
             button->setChecked(true);
     }
     rebuildSubBar(index);
+}
+
+void NavBar::applyLanguage()
+{
+    for (TopEntry& entry : m_topButtons) {
+        if (entry.button)
+            entry.button->setText(Language::t(entry.text));
+    }
+    rebuildSubBar(m_currentPage);
 }
 
 } // namespace Sn

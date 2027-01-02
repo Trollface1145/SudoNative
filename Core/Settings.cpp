@@ -134,8 +134,17 @@ void setDarkMode(bool dark)
     settings().setValue(QStringLiteral("ui/darkMode"), dark);
 }
 
-bool allowIntegrityChange()
+int uiLanguage()
 {
+    return qBound(0, settings().value(QStringLiteral("ui/language"), 0).toInt(), 1);
+}
+
+void setUiLanguage(int language)
+{
+    settings().setValue(QStringLiteral("ui/language"), qBound(0, language, 1));
+}
+
+bool allowIntegrityChange(){
     return settings().value(QStringLiteral("danger/allowIntegrityChange"), false).toBool();
 }
 

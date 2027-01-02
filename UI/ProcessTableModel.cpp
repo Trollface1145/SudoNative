@@ -1,14 +1,97 @@
 #include "UI/ProcessTableModel.h"
 
 #include <QColor>
+#include <QMetaObject>
+#include <QPointer>
+#include <QRunnable>
 #include <QSet>
+#include <QThreadPool>
 #include <algorithm>
 
 #include <windows.h>
 
+#include "Core/Language.h"
 #include "UI/Theme.h"
 
 namespace Sn {
+
+namespace {
+
+// 后台验签任务：WinVerifyTrust 要走一次文件与证书链，几十毫秒到几百毫秒都有，
+// 放在绘制路径上会让表第一次出现和滚动时一顿一顿。
+class SignatureTask : public QRunnable
+{
+public:
+    SignatureTask(ProcessTableModel* model, const QString& path)
+        : m_model(model)
+        , m_path(path)
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        const SignatureResult result = verifyFileSignature(m_path);
+        QPointer<ProcessTableModel> guard(m_model);
+        if (!guard)
+            return;
+        ProcessTableModel* model = guard.data();
+        QMetaObject::invokeMethod(
+            model,
+            [model, path = m_path, result]() { model->applySignatureResult(path, result); },
+            Qt::QueuedConnection);
+    }
+
+private:
+    ProcessTableModel* m_model = nullptr;
+    QString m_path;
+};
+
+} // namespace
+
+SignatureResult ProcessTableModel::signatureFor(const ProcessSample& sample) const
+{
+    if (sample.path.isEmpty() || sample.pathDenied) {
+        SignatureResult denied;
+        denied.detail = QStringLiteral("路径不可读，无法校验签名");
+        return denied;
+    }
+
+    const auto cached = m_signatureCache.constFind(sample.path);
+    if (cached != m_signatureCache.constEnd())
+        return cached.value();
+
+    // 未命中也不同步验签：排进后台队列，先显示占位结论，拿到结果再刷新对应行
+    if (!m_signaturePending.contains(sample.path) && m_signatureCache.size() < 4096) {
+        m_signaturePending.insert(sample.path);
+        QThreadPool::globalInstance()->start(new SignatureTask(const_cast<ProcessTableModel*>(this), sample.path));
+    }
+    SignatureResult pending;
+    pending.detail = QStringLiteral("校验中…");
+    return pending;
+}
+
+void ProcessTableModel::applySignatureResult(const QString& path, const SignatureResult& result)
+{
+    m_signaturePending.remove(path);
+    if (m_signatureCache.size() < 4096)
+        m_signatureCache.insert(path, result);
+
+    // 只刷新路径吻合的那几行，不整表重绘
+    bool any = false;
+    int first = -1;
+    int last = -1;
+    for (int row = 0; row < m_rows.size(); ++row) {
+        if (m_rows.at(row).path != path)
+            continue;
+        if (first < 0)
+            first = row;
+        last = row;
+        any = true;
+    }
+    if (any)
+        emit dataChanged(index(first, SignatureColumn), index(last, SignatureColumn));
+}
 
 namespace {
 
@@ -308,22 +391,6 @@ QVariant ProcessTableModel::data(const QModelIndex& index, int role) const
 
     const ProcessSample& sample = m_rows.at(index.row());
 
-    // 数字签名按路径惰性校验并缓存（WinVerifyTrust 每文件只走一次）
-    auto signatureFor = [this](const ProcessSample& item) -> SignatureResult {
-        if (item.path.isEmpty() || item.pathDenied) {
-            SignatureResult denied;
-            denied.detail = QStringLiteral("路径不可读，无法校验签名");
-            return denied;
-        }
-        const auto cached = m_signatureCache.constFind(item.path);
-        if (cached != m_signatureCache.constEnd())
-            return cached.value();
-        const SignatureResult result = verifyFileSignature(item.path);
-        if (m_signatureCache.size() < 4096)
-            m_signatureCache.insert(item.path, result);
-        return result;
-    };
-
     if (role == PidRole)
         return sample.pid;
 
@@ -461,36 +528,42 @@ QVariant ProcessTableModel::headerData(int section, Qt::Orientation orientation,
     if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
         return QAbstractTableModel::headerData(section, orientation, role);
 
+    // 表头文案过词典：切到 English 后表头跟着变
     switch (section) {
     case PidColumn:          return QStringLiteral("PID");
     case PpidColumn:         return QStringLiteral("PPID");
-    case ParentColumn:       return QStringLiteral("父进程");
-    case NameColumn:         return QStringLiteral("进程名");
-    case PathColumn:         return QStringLiteral("路径");
-    case CommandLineColumn:  return QStringLiteral("命令行");
-    case ArchitectureColumn: return QStringLiteral("架构");
-    case SessionColumn:      return QStringLiteral("会话");
-    case IntegrityColumn:    return QStringLiteral("完整性");
-    case ProtectionColumn:   return QStringLiteral("保护");
-    case UserColumn:         return QStringLiteral("用户名");
-    case StartTimeColumn:    return QStringLiteral("启动时间");
-    case ThreadsColumn:      return QStringLiteral("线程");
-    case HandlesColumn:      return QStringLiteral("句柄");
+    case ParentColumn:       return Language::t(QStringLiteral("父进程"));
+    case NameColumn:         return Language::t(QStringLiteral("进程名"));
+    case PathColumn:         return Language::t(QStringLiteral("路径"));
+    case CommandLineColumn:  return Language::t(QStringLiteral("命令行"));
+    case ArchitectureColumn: return Language::t(QStringLiteral("架构"));
+    case SessionColumn:      return Language::t(QStringLiteral("会话"));
+    case IntegrityColumn:    return Language::t(QStringLiteral("完整性"));
+    case ProtectionColumn:   return Language::t(QStringLiteral("保护"));
+    case UserColumn:         return Language::t(QStringLiteral("用户名"));
+    case StartTimeColumn:    return Language::t(QStringLiteral("启动时间"));
+    case ThreadsColumn:      return Language::t(QStringLiteral("线程"));
+    case HandlesColumn:      return Language::t(QStringLiteral("句柄"));
     case GdiColumn:          return QStringLiteral("GDI");
     case UserObjectsColumn:  return QStringLiteral("USER");
-    case WorkingSetColumn:   return QStringLiteral("工作集");
-    case PeakWorkingSetColumn: return QStringLiteral("峰值工作集");
-    case PrivateBytesColumn: return QStringLiteral("私有字节");
-    case VirtualSizeColumn:  return QStringLiteral("虚拟大小");
-    case PageFaultsColumn:   return QStringLiteral("页错误");
+    case WorkingSetColumn:   return Language::t(QStringLiteral("工作集"));
+    case PeakWorkingSetColumn: return Language::t(QStringLiteral("峰值工作集"));
+    case PrivateBytesColumn: return Language::t(QStringLiteral("私有字节"));
+    case VirtualSizeColumn:  return Language::t(QStringLiteral("虚拟大小"));
+    case PageFaultsColumn:   return Language::t(QStringLiteral("页错误"));
     case CpuColumn:          return QStringLiteral("CPU");
-    case PriorityColumn:     return QStringLiteral("优先级");
-    case DescriptionColumn:  return QStringLiteral("文件说明");
-    case CompanyColumn:      return QStringLiteral("公司");
-    case CategoryColumn:     return QStringLiteral("分类");
-    case SignatureColumn:    return QStringLiteral("数字签名");
+    case PriorityColumn:     return Language::t(QStringLiteral("优先级"));
+    case DescriptionColumn:  return Language::t(QStringLiteral("文件说明"));
+    case CompanyColumn:      return Language::t(QStringLiteral("公司"));
+    case CategoryColumn:     return Language::t(QStringLiteral("分类"));
+    case SignatureColumn:    return Language::t(QStringLiteral("数字签名"));
     default:                 return QVariant();
     }
+}
+
+void ProcessTableModel::refreshHeaders()
+{
+    emit headerDataChanged(Qt::Horizontal, 0, ColumnCount - 1);
 }
 
 } // namespace Sn

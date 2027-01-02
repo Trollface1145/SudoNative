@@ -24,6 +24,8 @@ public:
     void refreshPrivilege(const PrivilegeStatus& status, bool readOnlyMode);
     void refreshSystemInfo();
     void refreshQuickStatus(const SystemSample& system, int processCount, int intervalMs, bool paused);
+    // 页面可见性：不可见时停掉 1 秒概览轮询，避免后台白烧 CPU
+    void setPageActive(bool active);
     // 主题色变更后重给首页迷你曲线着色
     void applyAccentTheme();
 
@@ -91,6 +93,8 @@ private:
     SystemMetrics m_metrics;
 
     SystemInfoData m_info;
+    int m_infoTicks = 0;
+    bool m_infoLoaded = false;
 };
 
 } // namespace Sn

@@ -27,6 +27,8 @@ public:
     explicit ResourcePage(QWidget* parent = nullptr);
     void setRefreshInterval(int intervalMs);
     void refreshNow();
+    // 页面可见性：不可见时停掉轮询
+    void setPageActive(bool active);
     // 主题色变更后重新给曲线着色
     void applyAccentTheme();
 

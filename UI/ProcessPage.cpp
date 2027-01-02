@@ -777,9 +777,14 @@ void ProcessPage::applyAccentTheme()
         chart->setSeriesColor(end);
 }
 
-void ProcessPage::setReadOnly(bool readOnly)
+void ProcessPage::applyLanguage()
 {
-    m_readOnly = readOnly;
+    if (m_model)
+        m_model->refreshHeaders();
+}
+
+void ProcessPage::setReadOnly(bool readOnly)
+{    m_readOnly = readOnly;
     m_readOnlyChip->setVisible(readOnly);
     updateActionButtons();
 }
@@ -846,9 +851,7 @@ void ProcessPage::handleSnapshot(const QVector<ProcessSample>& processes, const 
     m_model->setSamples(processes);
     m_totalProcesses = processes.size();
 
-    // 过滤代理是静态过滤：有搜索词或分类筛选时，新出现的进程要手动重过滤一次
-    if (m_proxy->categoryFilter() >= 0 || !m_proxy->filterText().isEmpty())
-        m_proxy->invalidate();
+    // 过滤代理是动态过滤：插入/字段变更会自己重算，不需要每秒整表 invalidate 一次
     // 分桶：结构没变时内部直接返回，不会打断选中行
     m_groupModel->rebuild();
     m_modelUpdating = false;

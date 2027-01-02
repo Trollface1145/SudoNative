@@ -1,7 +1,7 @@
 #include "UI/PersonalizePage.h"
 
+#include <QApplication>
 #include <QCheckBox>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -13,14 +13,18 @@
 #include <QLineEdit>
 #include <QList>
 #include <QListWidget>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
+#include "Core/Language.h"
 #include "UI/BackdropLayer.h"
+#include "UI/ColorPickerDialog.h"
 #include "UI/Theme.h"
 
 namespace Sn {
@@ -66,6 +70,73 @@ QWidget* makeSliderRow(QWidget* parent, QSlider* slider, QLabel* value, int widt
     layout->addWidget(value);
     return row;
 }
+
+// 自定义控件清单的勾选框自绘：暗色主题下 Qt 默认的勾选指示器只有一个深色方块，
+// 勾了和没勾看起来一模一样（用户以为“没勾也显示在顶栏”）。这里改成：
+// 勾选 = 实心主题色方块 + 白对勾；未勾 = 空心描边方块；右侧再写「已显示 / 隐藏」。
+class ChipStateDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+
+        QStyle* style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
+
+        const QRect checkRect = style->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &opt, opt.widget);
+        const bool checked = (index.data(Qt::CheckStateRole).toInt() == Qt::Checked);
+        paintIndicator(painter, checkRect, checked);
+
+        QStyleOptionViewItem textOpt = opt;
+        textOpt.features &= ~QStyleOptionViewItem::HasCheckIndicator;
+        textOpt.checkState = Qt::Unchecked;
+        textOpt.rect = opt.rect.adjusted(checkRect.width() + 10, 0, -72, 0);
+        textOpt.text = index.data(Qt::DisplayRole).toString();
+        style->drawControl(QStyle::CE_ItemViewItem, &textOpt, painter, opt.widget);
+
+        painter->save();
+        painter->setPen(checked ? Theme::accentStart() : Theme::textSecondary());
+        painter->drawText(opt.rect.adjusted(0, 0, -12, 0), Qt::AlignRight | Qt::AlignVCenter,
+                          checked ? Language::t(QStringLiteral("已显示")) : Language::t(QStringLiteral("隐藏")));
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(qMax(size.height(), 26));
+        return size;
+    }
+
+private:
+    static void paintIndicator(QPainter* painter, const QRect& rect, bool checked)
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const QRectF box(rect.center().x() - 8.0, rect.center().y() - 8.0, 16.0, 16.0);
+        if (checked) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(Theme::accentStart());
+            painter->drawRoundedRect(box, 4, 4);
+            QPen mark(QColor(255, 255, 255), 2.0);
+            mark.setCapStyle(Qt::RoundCap);
+            painter->setPen(mark);
+            painter->drawLine(QPointF(box.left() + 4.0, box.center().y() + 0.5),
+                              QPointF(box.center().x() - 0.5, box.bottom() - 4.5));
+            painter->drawLine(QPointF(box.center().x() - 0.5, box.bottom() - 4.5),
+                              QPointF(box.right() - 4.0, box.top() + 4.5));
+        } else {
+            painter->setPen(QPen(Theme::textSecondary(), 1.6));
+            painter->setBrush(QColor(0, 0, 0, 0));
+            painter->drawRoundedRect(box.adjusted(0.8, 0.8, -0.8, -0.8), 4, 4);
+        }
+        painter->restore();
+    }
+};
 
 } // namespace
 
@@ -213,7 +284,7 @@ QWidget* PersonalizePage::buildAccentGroup(QWidget* parent)
         auto* swatch = new QPushButton(m_swatchRow);
         swatch->setProperty("swatch", true);
         swatch->setCursor(Qt::PointingHandCursor);
-        swatch->setToolTip(QString::fromUtf8(preset.name));
+        swatch->setToolTip(Language::t(QString::fromUtf8(preset.name)));
         swatch->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 8px;")
                                   .arg(QString::fromLatin1(preset.hex)));
         const QString hex = QString::fromLatin1(preset.hex);
@@ -258,6 +329,7 @@ QWidget* PersonalizePage::buildChipsGroup(QWidget* parent)
     m_chipList = new QListWidget(group);
     m_chipList->setObjectName(QStringLiteral("ChipList"));
     m_chipList->setFixedHeight(150);
+    m_chipList->setItemDelegate(new ChipStateDelegate(m_chipList));
     layout->addWidget(m_chipList);
 
     auto* buttonRow = new QHBoxLayout();
@@ -359,9 +431,9 @@ void PersonalizePage::refreshAccentUi()
         "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %1, stop:1 %2); border-radius: 7px;")
         .arg(start.name(QColor::HexRgb), end.name(QColor::HexRgb)));
     m_accentInfo->setText(m_config.accent.isCustom()
-                              ? QStringLiteral("当前主题色：%1 → %2（自定义）")
+                              ? Language::t(QStringLiteral("当前主题色：%1 → %2（自定义）"))
                                     .arg(start.name(QColor::HexRgb), end.name(QColor::HexRgb))
-                              : QStringLiteral("当前主题色：品牌蓝青 %1 → %2")
+                              : Language::t(QStringLiteral("当前主题色：品牌蓝青 %1 → %2"))
                                     .arg(start.name(QColor::HexRgb), end.name(QColor::HexRgb)));
     for (int index = 0; index < m_swatches.size(); ++index) {
         const int presetCount = int(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
@@ -388,7 +460,7 @@ void PersonalizePage::refreshChipsUi()
             order << id;
     }
     for (const QString& id : order) {
-        auto* item = new QListWidgetItem(Personalization::quickChipLabel(id), m_chipList);
+        auto* item = new QListWidgetItem(Language::t(Personalization::quickChipLabel(id)), m_chipList);
         item->setData(Qt::UserRole, id);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(m_config.quickChips.contains(id) ? Qt::Checked : Qt::Unchecked);
@@ -512,7 +584,8 @@ void PersonalizePage::chooseImage()
 void PersonalizePage::chooseCustomColor()
 {
     const QColor base = Theme::accentStart();
-    const QColor picked = QColorDialog::getColor(base, this, QStringLiteral("自定义主题色"));
+    // 用自己的取色器：QColorDialog 的按钮文案是 Qt 内置英文，且依赖本机没装的 Qt 翻译文件
+    const QColor picked = ColorPickerDialog::getColor(base, this, QStringLiteral("自定义主题色"));
     if (!picked.isValid())
         return;
     applyAccentHex(picked.name(QColor::HexRgb));
@@ -603,8 +676,15 @@ QStringList PersonalizePage::activeChips() const
     return m_config.quickChips;
 }
 
-void PersonalizePage::resetAll()
+void PersonalizePage::applyLanguage()
 {
+    refreshChipsUi();
+    refreshAccentUi();
+    refreshMaskUi();
+    refreshBackdropUi();
+}
+
+void PersonalizePage::resetAll(){
     m_config = Personalization::defaults();
     Personalization::save(m_config);
     refreshBackdropUi();

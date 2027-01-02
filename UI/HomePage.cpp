@@ -211,6 +211,20 @@ HomePage::HomePage(QWidget* parent)
     refreshOverview();
 }
 
+void HomePage::setPageActive(bool active)
+{
+    if (!m_overviewTimer)
+        return;
+    if (active) {
+        if (!m_overviewTimer->isActive()) {
+            m_overviewTimer->start();
+            refreshOverview();
+        }
+    } else if (m_overviewTimer->isActive()) {
+        m_overviewTimer->stop();
+    }
+}
+
 QWidget* HomePage::buildOverviewBand()
 {
     auto* card = new QFrame(this);
@@ -366,6 +380,11 @@ void HomePage::refreshSystemInfo()
 {
     m_info = collectSystemInfo();
 
+    // 静态信息（卷、物理磁盘 SMART、处理器详情、网卡）不需要每 2 秒重采：
+    // SMART 要发 IOCTL、网卡要枚举适配器，而这两类值分钟级才有变化。
+    // 首次全采，之后每 15 次（默认间隔 30 秒）才重采一次。
+    const bool fullRefresh = !m_infoLoaded || ((++m_infoTicks % 15) == 0);
+
     m_osProduct->setText(m_info.osProductName.isEmpty() ? QStringLiteral("—") : m_info.osProductName);
     m_osVersion->setText(QStringLiteral("%1（%2）").arg(m_info.osVersion, m_info.displayVersion.isEmpty()
                                                                           ? QStringLiteral("未知版本")
@@ -420,6 +439,12 @@ void HomePage::refreshSystemInfo()
                                         : QStringLiteral("未知"));
 
     // ---------------- 存储 ----------------
+    if (!fullRefresh) {
+        m_infoLoaded = true;
+        return;
+    }
+    m_infoLoaded = true;
+
     const QVector<VolumeEntry> volumes = queryVolumes();
     quint64 totalBytes = 0;
     quint64 freeBytes = 0;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(SudoNative VERSION 0.3.8 LANGUAGES C CXX)
+project(SudoNative VERSION 0.3.9 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # 版本标识（唯一口径，别处不要再手写）
@@ -111,6 +111,8 @@ set(SN_CORE_SOURCES
     Core/Settings.cpp
     Core/Personalization.h
     Core/Personalization.cpp
+    Core/Language.h
+    Core/Language.cpp
     Core/NativeApi.h
     Core/NativeApi.cpp
     Core/GpuMetrics.h
@@ -235,6 +237,11 @@ set(SN_UI_SOURCES
     UI/SettingsDialog.cpp
     UI/PersonalizePage.h
     UI/PersonalizePage.cpp
+    UI/ColorPickerDialog.h
+    UI/ColorPickerDialog.cpp
+    UI/SplashView.h
+    UI/SplashView.cpp
+    UI/UiText.cpp
     UI/QuickChips.h
     UI/QuickChips.cpp
     UI/BackdropLayer.h
@@ -338,6 +345,7 @@ if(SN_BUILD_TESTS)
         Core/ReadOnlyQueries.cpp
         Core/Settings.cpp
         Core/Personalization.cpp
+        Core/Language.cpp
         Core/NativeApi.cpp
         Core/SystemMetrics.cpp
         Core/IntegrityActions.cpp
@@ -399,7 +407,9 @@ if(SN_BUILD_TESTS)
     add_executable(SnGroupTest
         Tests/group_model_test.cpp
         Core/Types.cpp
+        Core/Settings.cpp
         Core/SignatureCheck.cpp
+        Core/Language.cpp
         UI/Theme.cpp
         UI/ProcessTableModel.cpp
         UI/ProcessFilterProxy.cpp

@@ -33,6 +33,10 @@ void setStartupFullMode(bool full);
 bool darkMode();
 void setDarkMode(bool dark);
 
+// 界面语言：0 = 中文（源语言），1 = English
+int uiLanguage();
+void setUiLanguage(int language);
+
 // 完全模式下的细粒度危险能力开关（默认全部关闭）
 bool allowIntegrityChange();
 void setAllowIntegrityChange(bool allow);

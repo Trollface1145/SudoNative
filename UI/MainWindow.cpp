@@ -25,6 +25,7 @@
 
 #include "Core/AuditLog.h"
 #include "Core/KernelLink.h"
+#include "Core/Language.h"
 #include "Core/Personalization.h"
 #include "Core/ProcessSampler.h"
 #include "Core/Settings.h"
@@ -56,6 +57,29 @@
 namespace Sn {
 
 namespace {
+
+// 启动阶段计时（SN_STARTUP_TRACE=1 时打到 stderr），只用来诊断启动慢在哪一段
+QElapsedTimer g_stageClock;
+bool g_stageTrace = false;
+
+void traceStage(const char* what)
+{
+    if (g_stageTrace)
+        fprintf(stderr, "[startup] %-22s %5lld ms\n", what,
+                static_cast<long long>(g_stageClock.elapsed()));
+}
+
+// 全局样式表只在真的变了才设：qApp->setStyleSheet 会触发整棵控件树重新 polish，
+// 16 个页面几千个控件一次就要好几秒。启动时 main() 已经按当前设置设过一次，
+// 这里再原样设一遍纯属白花时间（实测两次重复设置占了启动的 8 秒）。
+void applyGlobalStyleSheetIfChanged()
+{
+    const QString sheet =
+        Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent());
+    if (qApp->styleSheet() == sheet)
+        return;
+    qApp->setStyleSheet(sheet);
+}
 
 // 一级导航（顺序即界面顺序）。分组入口的页面索引是该组首页，成员见 kNavGroups。
 struct NavTopEntry
@@ -102,15 +126,27 @@ const NavGroupEntry kNavGroups[] = {
 
 } // namespace
 
-MainWindow::MainWindow(bool startFullMode, QWidget* parent)
+MainWindow::MainWindow(bool startFullMode, QWidget* parent,
+                       const std::function<void(const QString&, int)>& progress)
     : QMainWindow(parent)
+    , m_progress(progress)
 {
     setWindowTitle(QStringLiteral("SudoNative ") + QStringLiteral(SN_VERSION_STRING));
+
+    // 界面语言跟随设置：命令行/测试里改了设置也能生效，不必每个入口自己调一遍
+    Language::setCurrent(AppSettings::uiLanguage() == 1 ? Language::Ui::English
+                                                       : Language::Ui::Chinese);
 
     const QRect available = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
     resize(qMin(1380, available.width() - 40), qMin(900, available.height() - 60));
 
     m_sampler = new ProcessSampler(this);
+    reportProgress(QStringLiteral("采样器就绪"), 30);
+
+    // 启动耗时诊断：设了 SN_STARTUP_TRACE 就把每个阶段打一行到 stderr，
+    // 用来定位到底是哪个页面把启动拖到十几秒。
+    g_stageTrace = qEnvironmentVariableIsSet("SN_STARTUP_TRACE");
+    g_stageClock.restart();
 
     m_privilege = queryPrivilegeStatus();
     // 启动向导已经问过本次运行的模式：完全模式只在本次运行有效，不跨会话保持
@@ -120,7 +156,10 @@ MainWindow::MainWindow(bool startFullMode, QWidget* parent)
     AppSettings::setReadOnlyMode(m_readOnly);
 
     buildUi();
+    traceStage("buildUi");
+    reportProgress(QStringLiteral("页面构建完成"), 62);
     buildMenu();
+    traceStage("buildMenu");
 
     const QByteArray geometry = AppSettings::windowGeometry();
     if (!geometry.isEmpty())
@@ -129,15 +168,25 @@ MainWindow::MainWindow(bool startFullMode, QWidget* parent)
     // 恢复的几何或预设可能大于当前屏幕（1280×768 等小屏），统一压回可用区域。
     // 注意：窗口边框不属于客户区，必须扣掉边框宽度，否则实测会比屏幕宽出十几像素。
     clampToScreen();
+    traceStage("geometry");
 
     applyAppearance();
+    traceStage("applyAppearance");
     applyPersonalization();
+    traceStage("applyPersonalization");
+    reportProgress(QStringLiteral("外观就绪"), 78);
 
     m_sampler->startSampling(AppSettings::refreshIntervalMs());
+    traceStage("startSampling");
 
     m_homeTimer = new QTimer(this);
     m_homeTimer->setInterval(2000);
-    connect(m_homeTimer, &QTimer::timeout, this, [this]() { m_homePage->refreshSystemInfo(); });
+    connect(m_homeTimer, &QTimer::timeout, this, [this]() {
+        // 首页不可见时不再每 2 秒重采一遍系统信息（注册表/卷/网卡都要走系统调用）
+        if (m_stack && m_stack->currentIndex() != 0)
+            return;
+        m_homePage->refreshSystemInfo();
+    });
     m_homeTimer->start();
 
     refreshPrivilege();
@@ -145,18 +194,58 @@ MainWindow::MainWindow(bool startFullMode, QWidget* parent)
     m_processPage->applyInterval(AppSettings::refreshIntervalMs());
     m_resourcePage->setRefreshInterval(AppSettings::refreshIntervalMs());
     refreshPolicy();
+    traceStage("refreshPolicy");
 
     if (wantFull)
         autoLoadKernelComponent();
 
     updateMenuState();
     updateStatusBar();
+
+    // 语言切换：导航、菜单、顶栏、页面静态文案一起重套词典
+    connect(Language::notifier(), &Language::LanguageNotifier::changed, this, &MainWindow::applyLanguage);
+    applyLanguage();
+    traceStage("applyLanguage");
+    setPageActive(m_stack ? m_stack->currentIndex() : 0);
+    traceStage("ctor end");
+    reportProgress(QStringLiteral("窗口就绪"), 90);
 }
 
 MainWindow::~MainWindow()
 {
     if (m_sampler)
         m_sampler->stopSampling();
+}
+
+void MainWindow::reportProgress(const QString& step, int percent)
+{
+    if (m_progress)
+        m_progress(step, percent);
+}
+
+void MainWindow::setPageActive(int pageIndex)
+{
+    // 不可见的页面不刷新：首页的 1 秒概览与资源页的轮询只在当前页跑，
+    // 否则切到别的页面后它们还在后台各自开线程/读性能计数器。
+    m_homePage->setPageActive(pageIndex == 0);
+    m_resourcePage->setPageActive(pageIndex == 1);
+}
+
+void MainWindow::applyLanguage()
+{
+    if (m_navBar)
+        m_navBar->applyLanguage();
+
+    // 顶栏状态与菜单里有一部分是运行时拼出来的文本，重建而不是靠遍历
+    updatePermissionChips();
+    updateModeChips();
+    updateMenuState();
+
+    Language::applyTo(this);
+
+    if (m_processPage)
+        m_processPage->applyLanguage();
+    updateStatusBar();
 }
 
 void MainWindow::buildUi()
@@ -185,20 +274,35 @@ void MainWindow::buildUi()
     m_stack->setObjectName(QStringLiteral("PageStack"));
 
     m_homePage = new HomePage(m_stack);
+    traceStage("page 0 Home");
     m_resourcePage = new ResourcePage(m_stack);
+    traceStage("page 1 Resource");
     m_processPage = new ProcessPage(m_sampler, m_stack);
+    traceStage("page 2 Process");
     m_systemDebugPage = new SystemDebugPage(m_stack);
+    traceStage("page 3 SystemDebug");
     m_editorPage = new EditorPage(m_stack);
+    traceStage("page 4 Editor");
     m_networkPage = new NetworkPage(m_stack);
+    traceStage("page 5 Network");
     m_hookDriverPage = new HookDriverPage(m_stack);
+    traceStage("page 6 HookDriver");
     m_experimentalPage = new StabilityPage(m_stack);
+    traceStage("page 8 Stability");
     m_shadowDiffPage = new ShadowDiffPage(m_stack);
+    traceStage("page 9 ShadowDiff");
     m_inspectorPage = new InspectorPage(m_stack);
+    traceStage("page 10 Inspector");
     m_snTracePage = new SnTracePage(m_stack);
+    traceStage("page 11 SnTrace");
     m_nmfPage = new NmfPage(m_stack);
+    traceStage("page 12 Nmf");
     m_systemCheckPage = new SystemCheckPage(m_stack);
+    traceStage("page 13 SystemCheck");
     m_rulesPage = new RulesPage(m_stack);
+    traceStage("page 14 Rules");
     m_personalizePage = new PersonalizePage(m_stack);
+    traceStage("page 15 Personalize");
 
     // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
     auto* toolsHost = new QWidget(m_stack);
@@ -253,6 +357,7 @@ void MainWindow::buildUi()
     // 导航切换
     connect(m_navBar, &NavBar::navigationChanged, this, [this](int index) {
         m_stack->setCurrentIndex(index);
+        setPageActive(index);
         if (index == 6)
             m_hookDriverPage->refreshKernelStatus();
         if (index == 9)
@@ -265,6 +370,10 @@ void MainWindow::buildUi()
             [this](const SystemSample& system, int processCount) {
                 m_lastSystem = system;
                 m_processCount = processCount;
+                if (!m_firstSnapshot) {
+                    m_firstSnapshot = true;
+                    reportProgress(QStringLiteral("首帧快照就绪"), 96);
+                }
                 m_homePage->refreshQuickStatus(system, processCount, m_sampler->interval(),
                                                m_processPage->isPaused());
                 m_statusSampling->setText(QStringLiteral("进程 %1 · 整机 CPU %2%")
@@ -413,11 +522,28 @@ void MainWindow::buildMenu()
     }
 
     m_menu->addSeparator();
-    QAction* auditAction = m_menu->addAction(QStringLiteral("打开审计日志目录"));
-    connect(auditAction, &QAction::triggered, this, [this]() {
+    QAction* auditAction = m_menu->addAction(QStringLiteral("打开审计日志目录"));    connect(auditAction, &QAction::triggered, this, [this]() {
         const QString folder = QFileInfo(AuditLog::instance().filePath()).absolutePath();
         QProcess::startDetached(QStringLiteral("explorer.exe"), QStringList{ QDir::toNativeSeparators(folder) });
     });
+
+    m_menu->addSeparator();
+    QMenu* languageMenu = m_menu->addMenu(QStringLiteral("语言"));
+    QActionGroup* languageGroup = new QActionGroup(this);
+    languageGroup->setExclusive(true);
+    const auto addLanguage = [this, languageMenu, languageGroup](const QString& label, int language) {
+        QAction* action = languageMenu->addAction(label);
+        action->setCheckable(true);
+        action->setData(language);
+        languageGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, language]() {
+            Language::setCurrent(language == 1 ? Language::Ui::English : Language::Ui::Chinese);
+            applyLanguage();
+        });
+    };
+    addLanguage(QStringLiteral("中文"), 0);
+    addLanguage(QStringLiteral("English"), 1);
+    Language::applyTo(languageMenu);
 
     m_menu->addSeparator();
     QAction* personalizeAction = m_menu->addAction(QStringLiteral("个性化…"));
@@ -436,7 +562,7 @@ void MainWindow::buildMenu()
 void MainWindow::applyAppearance()
 {
     Theme::setDarkMode(AppSettings::darkMode());
-    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent()));
+    applyGlobalStyleSheetIfChanged();
     applyOpacity(AppSettings::opacityPercent());
 }
 
@@ -453,8 +579,7 @@ void MainWindow::applyPersonalization()
     // 有背景图时页面底色透明，否则背景被 #F5F7FA 挡得严严实实
     Theme::setGlassPages(config.backdrop.enabled);
     Theme::setDarkMode(AppSettings::darkMode());
-    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(),
-                                                AppSettings::scalePercent()));
+    applyGlobalStyleSheetIfChanged();
 
     m_backdrop->setConfig(config.backdrop);
     m_mask->setConfig(config.mask);
@@ -532,7 +657,7 @@ void MainWindow::applyOpacity(int percent)
 {
     // V2：透明度只作用于控件（见 Theme::globalStyleSheet），整窗不再半透明
     Q_UNUSED(percent);
-    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent()));
+    applyGlobalStyleSheetIfChanged();
 }
 
 void MainWindow::applyWindowPreset()
@@ -650,15 +775,16 @@ void MainWindow::updatePermissionChips()
 
     if (m_privilege.isElevated) {
         // 顶栏只放短状态，SeDebug 细节在工具提示与菜单里，省出横向空间给导航
-        m_permissionChip->setText(m_privilege.debugPrivilegeEnabled ? QStringLiteral("管理员 · SeDebug")
-                                                                    : QStringLiteral("管理员"));
+        m_permissionChip->setText(m_privilege.debugPrivilegeEnabled
+                                      ? Language::t(QStringLiteral("管理员 · SeDebug"))
+                                      : Language::t(QStringLiteral("管理员")));
         m_permissionChip->setToolTip(m_privilege.debugPrivilegeEnabled
-                                         ? QStringLiteral("管理员权限 · SeDebugPrivilege 已启用")
-                                         : QStringLiteral("管理员权限 · SeDebugPrivilege 未启用（菜单里可启用）"));
+                                         ? Language::t(QStringLiteral("管理员权限 · SeDebugPrivilege 已启用"))
+                                         : Language::t(QStringLiteral("管理员权限 · SeDebugPrivilege 未启用（菜单里可启用）")));
         m_permissionChip->setObjectName(m_privilege.debugPrivilegeEnabled ? QStringLiteral("ChipOk")
                                                                          : QStringLiteral("ChipWarn"));
     } else {
-        m_permissionChip->setText(QStringLiteral("普通权限"));
+        m_permissionChip->setText(Language::t(QStringLiteral("普通权限")));
         m_permissionChip->setObjectName(QStringLiteral("ChipWarn"));
     }
     m_permissionChip->style()->unpolish(m_permissionChip);
@@ -668,13 +794,13 @@ void MainWindow::updatePermissionChips()
 void MainWindow::updateModeChips()
 {
     if (!m_privilege.isElevated) {
-        m_modeChip->setText(QStringLiteral("安全模式（普通权限）"));
+        m_modeChip->setText(Language::t(QStringLiteral("安全模式（普通权限）")));
         m_modeChip->setObjectName(QStringLiteral("ChipWarn"));
     } else if (m_readOnly) {
-        m_modeChip->setText(QStringLiteral("安全模式"));
+        m_modeChip->setText(Language::t(QStringLiteral("安全模式")));
         m_modeChip->setObjectName(QStringLiteral("ChipMuted"));
     } else {
-        m_modeChip->setText(QStringLiteral("完全模式"));
+        m_modeChip->setText(Language::t(QStringLiteral("完全模式")));
         m_modeChip->setObjectName(QStringLiteral("ChipDanger"));
     }
     m_modeChip->setToolTip(m_readOnly ? QStringLiteral("只读：危险能力全部禁用")
@@ -688,15 +814,15 @@ void MainWindow::updateMenuState()
     if (!m_menu)
         return;
 
-    m_modeAction->setText(m_readOnly ? QStringLiteral("进入完全模式（本次运行）")
-                                     : QStringLiteral("切换为安全模式"));
+    m_modeAction->setText(m_readOnly ? Language::t(QStringLiteral("进入完全模式（本次运行）"))
+                                     : Language::t(QStringLiteral("切换为安全模式")));
     m_modeAction->setEnabled(m_privilege.isElevated);
 
     const QString debugText = m_privilege.debugPrivilegeEnabled
-                                  ? QStringLiteral("SeDebugPrivilege：已启用")
+                                  ? Language::t(QStringLiteral("SeDebugPrivilege：已启用"))
                                   : (m_privilege.debugPrivilegePresent
-                                         ? QStringLiteral("启用 SeDebugPrivilege（当前未启用）")
-                                         : QStringLiteral("SeDebugPrivilege：令牌中不存在"));
+                                         ? Language::t(QStringLiteral("启用 SeDebugPrivilege（当前未启用）"))
+                                         : Language::t(QStringLiteral("SeDebugPrivilege：令牌中不存在")));
     m_debugAction->setText(debugText);
     m_debugAction->setEnabled(!m_privilege.debugPrivilegeEnabled);
 
