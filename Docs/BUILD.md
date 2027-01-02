@@ -2,6 +2,25 @@
 
 > 中文: [BUILD.zh.md](BUILD.zh.md)
 
+## Version identifier
+
+Every artifact carries one generated string; do not hand-write a version anywhere else:
+
+`V<major.minor.patch> Build<number>-<yymmdd>-<stage>[_Portable]`  e.g. `V0.3.8 Build22-270102-Assessment`
+
+| Piece | Source | Override |
+| --- | --- | --- |
+| `major.minor.patch` | `project(... VERSION ...)` in `CMakeLists.txt` | edit the file |
+| `Build<number>` | `git rev-list --count HEAD` at configure time | `-DSN_BUILD_NUMBER=NNN` |
+| `<yymmdd>` | configure date | `-DSN_BUILD_DATE=YYMMDD` |
+| `<stage>` | `-DSN_STAGE=` (default `Assessment`) | `Build`, `Alpha`, `Beta`, `Assessment`, `RC`, `Preview`, `Release` — least to most stable; lower-case is accepted (`rc` → `RC`), anything else fails at configure time |
+| `_Portable` | only when built with `-DSN_PORTABLE=ON` (no Qt / VC runtime bundled) | that option |
+
+CMake writes it into `build/gen/version.rc` (PE `FileVersion` / `ProductVersion`) and into the
+`SN_VERSION_STRING` compile definition used by the splash screen, "About", and the audit log header.
+`Tools\Make-AppBundle.ps1` names its zip after the PE string, and `-Portable` produces the
+no-runtime-libraries package.
+
 ## Requirements
 
 | Item | Requirement |

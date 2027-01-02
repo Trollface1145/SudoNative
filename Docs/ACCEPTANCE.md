@@ -1,4 +1,4 @@
-# Acceptance checklist (v0.3.2-Assessment)
+# Acceptance checklist (V0.3.8-Assessment)
 
 > 中文: [ACCEPTANCE.zh.md](ACCEPTANCE.zh.md)
 
@@ -364,3 +364,14 @@ Known limits at this stage:
 * On a non-Intel CPU both PERF MSRs are reported unsupported and the write path is refused before any IOCTL.
 * Regression test (test bed: [KERNEL-TEST-VM.md](KERNEL-TEST-VM.md)): load the driver in a guest, open 行星齿轮变速箱, confirm no bugcheck; then
   check Event Viewer has no new 0x3B entry.
+## 15. Version identifier consistency
+
+* `SudoNative.exe` -> Properties -> Details: `Product version` equals the string shown on the splash screen
+  and in "About SudoNative" (currently `V0.3.8 Build22-270102-Assessment`), and `File version` is `0.3.8.0`.
+* A freshly created audit log starts with `# SudoNative V0.3.8 Build22-270102-Assessment | opened <ISO time>`
+  (covered by the `SnSmoke` check "audit log: version header on a new file").
+* Reconfigure with `-DSN_STAGE=RC` -> all four places (PE, splash, About, audit header) become `...-RC` with no
+  other edit; an invalid value such as `-DSN_STAGE=Gamma` stops at configure time.
+* Reconfigure with `-DSN_PORTABLE=ON` -> the string ends with `_Portable`, and `Tools\Make-AppBundle.ps1 -Portable`
+  produces a package without Qt / VC runtime DLLs.
+* `Tools\Make-AppBundle.ps1` output name equals the PE `ProductVersion` (with spaces replaced by `-`).

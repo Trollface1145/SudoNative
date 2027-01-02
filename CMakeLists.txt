@@ -4,14 +4,31 @@ project(SudoNative VERSION 0.3.8 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # 版本标识（唯一口径，别处不要再手写）
-#   V<主.次.修订> Build<构建序号>-<构建日期 YYMMDD>-Assessment[_Portable]
-# 例：V0.3.8 Build214-270102-Assessment
-#     V0.3.8 Build214-270102-Assessment_Portable   （_Portable = 不带环境库的版本）
-# 构建序号默认取 git 提交数；构建日期默认取配置当天；两者都可用 -D 覆盖。
+#   V<主.次.修订> Build<构建序号>-<构建日期 YYMMDD>-<阶段>[_Portable]
+# 例：V0.3.8 Build22-270102-Assessment
+#     V0.3.8 Build22-270102-Beta_Portable   （_Portable = 不带环境库的版本）
+# 构建序号默认取 git 提交数；构建日期默认取配置当天；阶段默认 Assessment；都可用 -D 覆盖。
+# 阶段按"不稳定 -> 稳定"排序：Build < Alpha < Beta < Assessment < RC < Preview < Release
 # ---------------------------------------------------------------------------
 option(SN_PORTABLE "构建为无环境库的便携版（不随包附带 Qt / VC 运行库）" OFF)
 set(SN_BUILD_DATE "" CACHE STRING "构建日期覆盖，格式 YYMMDD")
 set(SN_BUILD_NUMBER "" CACHE STRING "构建序号覆盖（默认取 git 提交数）")
+set(SN_STAGE "Assessment" CACHE STRING "版本阶段：Build | Alpha | Beta | Assessment | RC | Preview | Release")
+
+set(SN_STAGE_ALLOWED Build Alpha Beta Assessment RC Preview Release)
+string(STRIP "${SN_STAGE}" SN_STAGE)
+string(TOUPPER "${SN_STAGE}" SN_STAGE_UPPER)
+set(SN_STAGE_CANON "")
+foreach(stage IN LISTS SN_STAGE_ALLOWED)
+    string(TOUPPER "${stage}" stage_upper)
+    if(stage_upper STREQUAL SN_STAGE_UPPER)
+        set(SN_STAGE_CANON "${stage}")
+    endif()
+endforeach()
+if(NOT SN_STAGE_CANON)
+    message(FATAL_ERROR "SN_STAGE='${SN_STAGE}' 不是合法阶段；可用取值：${SN_STAGE_ALLOWED}")
+endif()
+set(SN_STAGE "${SN_STAGE_CANON}")
 
 if(NOT SN_BUILD_DATE)
     string(TIMESTAMP SN_BUILD_DATE "%y%m%d")
@@ -41,7 +58,7 @@ if(NOT SN_BUILD_NUMBER)
     endif()
 endif()
 
-set(SN_VERSION_DISPLAY "V${PROJECT_VERSION} Build${SN_BUILD_NUMBER}-${SN_BUILD_DATE}-Assessment")
+set(SN_VERSION_DISPLAY "V${PROJECT_VERSION} Build${SN_BUILD_NUMBER}-${SN_BUILD_DATE}-${SN_STAGE}")
 if(SN_PORTABLE)
     string(APPEND SN_VERSION_DISPLAY "_Portable")
 endif()

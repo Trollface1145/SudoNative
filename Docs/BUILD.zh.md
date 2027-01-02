@@ -13,6 +13,7 @@
 | `主.次.修订` | `CMakeLists.txt` 的 `project(... VERSION ...)` | 改文件 |
 | `Build<序号>` | 配置时 `git rev-list --count HEAD` | `-DSN_BUILD_NUMBER=NNN` |
 | `YYMMDD` | 配置当天日期 | `-DSN_BUILD_DATE=YYMMDD` |
+| `<阶段>` | `-DSN_STAGE=`（默认 `Assessment`） | `Build`、`Alpha`、`Beta`、`Assessment`、`RC`、`Preview`、`Release`，按不稳定到稳定排序；小写也认（`rc` → `RC`），其它值配置阶段直接报错 |
 | `_Portable` | 仅在 `-DSN_PORTABLE=ON` 时出现（不随包附带 Qt / VC 运行库） | 该选项 |
 
 CMake 把它写进 `build/gen/version.rc`（PE 的 `FileVersion` / `ProductVersion`），并通过

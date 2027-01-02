@@ -9,8 +9,11 @@ SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit�
 
 版本标识口径（唯一来源，由 CMake 生成，别处不要手写）：
 
-`V<主.次.修订> Build<序号>-<YYMMDD>-Assessment[_Portable]`
+`V<主.次.修订> Build<序号>-<YYMMDD>-<阶段>[_Portable]`
 
+- `<阶段>` 是成熟度阶段，用 `-DSN_STAGE=` 配置，默认 `Assessment`。可用取值按「不稳定 → 稳定」排序：
+  `Build` < `Alpha` < `Beta` < `Assessment` < `RC` < `Preview` < `Release`。
+  小写也认（`-DSN_STAGE=rc` → `RC`），写错在配置阶段直接报错。
 - `Build<序号>` 默认取配置时的 git 提交数（可 `-DSN_BUILD_NUMBER=` 覆盖）。
 - `<YYMMDD>` 是配置当天日期（可 `-DSN_BUILD_DATE=` 覆盖）。
 - 只有**不带环境库**的构建才加 `_Portable` 后缀（exe 旁边不放 Qt / VC 运行库），用 `-DSN_PORTABLE=ON` 配置。
@@ -261,6 +264,9 @@ res/         manifest、图标（icon.ico）、版本资源
 | 0.1.0-alpha | 最高权限任务管理器 + Qt 6 外壳 |
 | 0.2.0-alpha | 分阶段放开用户态危险能力；Ring 0 结束进程做成可选内核组件 |
 | 0.2.1-alpha | 启动向导、暗色主题、资源页细分、十六进制编辑器、内存编辑 |
-| 0.3.1-Assessment | ARK 化：折叠进程树、窗口管理、注册表、文件提权、系统调试会话、内核模块 / WMI / ETW、概览折线图 |
+| 0.3.1-Assessment | ARK 化（含阶段 A/B）：折叠进程树、窗口管理、注册表、文件提权、系统调试会话、内核模块 / WMI / ETW、概览折线图；快照数据模型 + 影子对比页——只读基线采集并存为带版本号的 JSONL，支持当前 vs 基线对比进程 / 服务 / 启动项 / 监听端口 / 驱动，内核视图如实说明不可用、不伪造 |
 | 0.3.2-Assessment | 驱动 ABI 5：MSR 访问按 CPUID 能力裁剪（Haswell / 非 Intel 上不再 0x3B SYSTEM_SERVICE_EXCEPTION 蓝屏），内核模块大小按驱动文件补齐，影子对比不再挤压表头，驱动分发包一键发布 |
-| 0.3.1-Assessment（阶段 A/B） | 快照数据模型 + 影子对比页：只读基线采集并存为带版本号的 JSONL，支持当前 vs 基线对比进程 / 服务 / 启动项 / 监听端口 / 驱动，内核视图如实说明不可用、不伪造 |
+| `V0.3.8 Build22-270102-Assessment` | 统一版本标识（阶段 `Build` … `Release`，可选 `_Portable`）、自带 Qt / VC 运行库的应用包、审计日志版本头、Hyper-V 内核测试虚拟机文档 |
+
+> 历史行保留当时真实发布的版本号，不做重编号——改大就是伪造历史。`阶段 A/B` 这类标签只标注能力在哪一版落地，
+> 不是独立版本线；版本号只增不减。

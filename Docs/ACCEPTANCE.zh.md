@@ -1,4 +1,4 @@
-# 验收清单（v0.3.2-Assessment）
+# 验收清单（V0.3.8-Assessment）
 
 > English (default): [ACCEPTANCE.md](ACCEPTANCE.md)
 
@@ -350,3 +350,14 @@ WDK 10.0.22621（装在非系统盘）。
 * 非 Intel CPU 上两个 PERF MSR 都报不支持，写入在任何 IOCTL 之前就被拒绝。
 * 回归测试（测试环境见 [KERNEL-TEST-VM.zh.md](KERNEL-TEST-VM.zh.md)）：在客户机加载驱动，打开行星齿轮变速箱，确认没有蓝屏；事件查看器无新的 0x3B
   记录。
+## 15. 版本标识一致性
+
+* `SudoNative.exe` → 属性 → 详细信息：`产品版本` 与启动页、"关于 SudoNative"里显示的串完全一致
+  （当前为 `V0.3.8 Build22-270102-Assessment`），`文件版本` 为 `0.3.8.0`。
+* 新建的审计日志首行是 `# SudoNative V0.3.8 Build22-270102-Assessment | opened <ISO 时间>`
+  （已由 `SnSmoke` 的「审计日志：新建文件写版本头」断言守住）。
+* 用 `-DSN_STAGE=RC` 重新配置：PE、启动页、"关于"、审计头四处同时变成 `...-RC`，不需要改其它任何文件；
+  传非法值（如 `-DSN_STAGE=Gamma`）在配置阶段直接报错。
+* 用 `-DSN_PORTABLE=ON` 重新配置：串尾追加 `_Portable`，配合 `Tools\Make-AppBundle.ps1 -Portable`
+  打出的包里不含 Qt / VC 运行库 DLL。
+* `Tools\Make-AppBundle.ps1` 的产物名等于 PE 的 `ProductVersion`（空格换成 `-`）。

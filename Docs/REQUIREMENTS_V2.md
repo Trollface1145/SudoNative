@@ -3,7 +3,7 @@
 > 中文: [REQUIREMENTS_V2.zh.md](REQUIREMENTS_V2.zh.md)
 
 This is the V2 requirement baseline. Implementation must map to each row and must not extend beyond
-this list. V1 requirements live in `任务.txt` at the repository root (not part of the public docs).
+this list. The V1 requirement book (`任务.txt`) stays on the maintainer machine and is git-ignored, so a clone cannot see it; the shipped V1 baseline is documented by the `Versions` table in the [README](../README.md) and by [ACCEPTANCE](ACCEPTANCE.md).
 V2 releases danger capabilities **in stages**; enabling everything at once is not allowed.
 
 ## 0. Global
