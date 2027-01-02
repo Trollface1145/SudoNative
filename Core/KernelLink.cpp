@@ -112,7 +112,13 @@ struct SnClockResponse {
     ULONGLONG HwpCapabilities;
     ULONGLONG HwpRequest;
     ULONGLONG MaxNonTurboRatio;
+    ULONG Flags;      // ABI 5：哪些 MSR 真的可读
+    ULONG Reserved;
 };
+
+constexpr ULONG kClockFlagPerf = 0x00000001;
+constexpr ULONG kClockFlagPerfCtl = 0x00000002;
+constexpr ULONG kClockFlagHwp = 0x00000004;
 
 HANDLE openKernelDevice()
 {
@@ -688,7 +694,27 @@ CpuClockSnapshot queryCpuClock()
     snapshot.hwpCapabilities = response.HwpCapabilities;
     snapshot.hwpRequest = response.HwpRequest;
     snapshot.maxNonTurboRatio = response.MaxNonTurboRatio;
-    snapshot.message = QStringLiteral("已从内核身份读取 %1 个处理器的频率寄存器").arg(response.ProcessorCount);
+
+    // ABI 5 起驱动会明确说"哪些 MSR 本机存在"。老驱动不计标志位（那时读不存在的 MSR
+    // 会直接蓝屏），这里退回按字段是否非 0 判断，绝不当成"支持"。
+    const bool haveFlags = response.Flags != 0;
+    snapshot.perfSupported = haveFlags ? ((response.Flags & kClockFlagPerf) != 0)
+                                       : (response.PerfStatus != 0);
+    snapshot.perfCtlSupported = haveFlags ? ((response.Flags & kClockFlagPerfCtl) != 0)
+                                         : (response.PerfControl != 0);
+    snapshot.hwpSupported = haveFlags ? ((response.Flags & kClockFlagHwp) != 0)
+                                      : (response.HwpCapabilities != 0 && response.HwpRequest != 0);
+
+    if (!snapshot.perfSupported) {
+        snapshot.message = QStringLiteral("本机 CPU 没有 IA32_PERF_STATUS（0x198）：不是 Intel，"
+                                          "或内核组件版本过旧；频率写入已禁用。");
+    } else if (!snapshot.hwpSupported) {
+        snapshot.message = QStringLiteral("已读取 %1 个处理器；本机 CPU 不支持 HWP（Skylake 之前，"
+                                          "如 Haswell），HWP 写入已禁用，只用 IA32_PERF_CTL。")
+                               .arg(response.ProcessorCount);
+    } else {
+        snapshot.message = QStringLiteral("已从内核身份读取 %1 个处理器的频率寄存器").arg(response.ProcessorCount);
+    }
     return snapshot;
 }
 

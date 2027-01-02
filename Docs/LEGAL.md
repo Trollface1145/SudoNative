@@ -8,7 +8,7 @@ SudoNative (Sn) is a **defensive ARK tool** and **system diagnostic toolbox**: i
 (processes, threads, handles, memory, drivers, connections) rather than tampering with someone else's
 machine.
 
-v0.3.1-Assessment adds local, explicitly confirmed control capabilities to the earlier observation-only
+v0.3.2-Assessment adds local, explicitly confirmed control capabilities to the earlier observation-only
 scope: terminate process, integrity level downgrade, image deletion, in-place memory editing,
 file ownership / ACL work, window / registry management, and optional kernel components.
 Every control capability acts on the local machine only, requires full mode, and always shows a

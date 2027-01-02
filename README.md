@@ -6,7 +6,7 @@ SudoNative is a native Windows ARK (anti-rootkit) toolbox written in C++17 / Win
 It observes the system (processes, threads, handles, memory, drivers, network, registry, windows)
 and performs real actions only after **explicit confirmation**.
 
-**Current version: `0.3.1-Assessment`** (Copyright © 2026-2027 Creative Gears)
+**Current version: `0.3.2-Assessment`** (Copyright © 2026-2027 Creative Gears)
 
 > Intended for academic exchange, system diagnostics and authorized software debugging only.
 > Anti-cheat bypass, unauthorized injection and cheat development are prohibited.
@@ -316,4 +316,5 @@ res/         manifest, icon (icon.ico), version resources
 | 0.2.0-alpha | Staged user-mode danger capabilities; Ring 0 terminate as an optional kernel component |
 | 0.2.1-alpha | Startup wizard, dark theme, resource sub-pages, hex editor, memory editing |
 | 0.3.1-Assessment | ARK work: collapsible process tree, window manager, registry, file privileges, real debug sessions, kernel modules / WMI / ETW, overview line charts |
+| 0.3.2-Assessment | Driver ABI 5: MSR access gated by CPUID (no more 0x3B SYSTEM_SERVICE_EXCEPTION on Haswell / non-Intel), kernel module sizes filled from the driver file, shadow-diff layout no longer squeezes headers, one-step driver package publishing |
 | 0.3.1-Assessment (stage A/B) | Snapshot data model + Shadow Diff page: read-only baseline capture saved as versioned JSONL, current-vs-baseline diff for processes / services / startup / listeners / drivers, honest kernel view (no fabricated kernel data) |

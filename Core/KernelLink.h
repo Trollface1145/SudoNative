@@ -98,6 +98,9 @@ struct CpuClockSnapshot {
     quint64 hwpCapabilities = 0;  // IA32_HWP_CAPABILITIES
     quint64 hwpRequest = 0;       // IA32_HWP_REQUEST
     quint64 maxNonTurboRatio = 0;
+    bool perfSupported = false;   // 本机存在 0x198（Intel）
+    bool perfCtlSupported = false;// 本机存在 0x199
+    bool hwpSupported = false;    // 本机支持 HWP（Skylake 及以后）
     QString message;
 };
 

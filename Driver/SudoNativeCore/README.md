@@ -84,3 +84,24 @@ array with `StartIndex` / `MaxEntries` paging: `Status` / `Total` / `Returned` p
 The layout is sanity-checked before anything is copied; a malformed list returns
 `STATUS_INTERNAL_ERROR` instead of handing garbage to user mode. When the driver is not loaded the
 application shows "内核组件不可用" and never fakes a kernel process view.
+
+## MSR access is gated by CPUID (ABI 5)
+
+`RDMSR`/`WRMSR` of a register the CPU does not implement raises `#GP`. Unhandled in kernel mode that is
+`SYSTEM_SERVICE_EXCEPTION` (0x3B) with this driver named as the faulting module — the whole machine goes down.
+This actually happened on a Haswell i5-4460: `IA32_HWP_CAPABILITIES` (0x770) and `IA32_HWP_REQUEST` (0x774)
+only exist when `CPUID.06H:EAX[7]` (HWP) is set, i.e. Skylake and later.
+
+Rules now enforced in the driver:
+
+* vendor must be GenuineIntel — 0x198/0x199 have different semantics on AMD, so they are never touched there;
+* 0x770/0x774 are only touched when `CPUID.06H:EAX[7] = 1`;
+* every access is additionally wrapped in `__try/__except`, so a firmware or hypervisor that lies about CPUID
+  costs one failed IOCTL, not a bugcheck;
+* `IOCTL_SN_CPU_CLOCK_QUERY` returns `SN_CLOCK_FLAG_*` bits saying which registers were really readable,
+  zeroes the rest and reports `STATUS_NOT_SUPPORTED` when 0x198 itself is missing;
+* `IOCTL_SN_MSR_READ` / `IOCTL_SN_MSR_WRITE` answer `STATUS_NOT_SUPPORTED` for an unsupported register;
+  they never read it "to see what happens".
+
+User mode mirrors this: the gearbox panel disables the write path when the snapshot says HWP or PERF_CTL is
+unavailable, instead of writing a zero it read from nowhere.

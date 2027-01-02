@@ -1,4 +1,4 @@
-# Acceptance checklist (v0.3.1-Assessment)
+# Acceptance checklist (v0.3.2-Assessment)
 
 > 中文: [ACCEPTANCE.zh.md](ACCEPTANCE.zh.md)
 
@@ -354,3 +354,13 @@ Known limits at this stage:
 - Tests only end child processes they spawned themselves; no system or third-party process was killed to
   verify this change.
 
+
+## 14. Kernel MSR safety (ABI 5)
+
+* On a CPU without HWP (Haswell and older), opening the gearbox panel must not crash the machine: the driver
+  only touches 0x770/0x774 when `CPUID.06H:EAX[7] = 1`, and wraps each access in `__try/__except`.
+* `IOCTL_SN_CPU_CLOCK_QUERY` on such a CPU returns `Flags` without `SN_CLOCK_FLAG_HWP_AVAILABLE`; the panel
+  shows "no HWP on this CPU (not read)" and writing HWP is skipped (PERF_CTL may still be written).
+* On a non-Intel CPU both PERF MSRs are reported unsupported and the write path is refused before any IOCTL.
+* Regression test: load the driver on the Haswell host (VM), open 行星齿轮变速箱, confirm no bugcheck; then
+  check Event Viewer has no new 0x3B entry.

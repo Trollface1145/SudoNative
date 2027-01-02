@@ -5,7 +5,7 @@
 SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit）工具箱：
 观察系统（进程、线程、句柄、内存、驱动、网络、注册表、窗口），并在**显式确认**之后做真实处置。
 
-**当前版本：`0.3.1-Assessment`**（Copyright © 2026-2027 Creative Gears）
+**当前版本：`0.3.2-Assessment`**（Copyright © 2026-2027 Creative Gears）
 
 > 仅用于学术交流、系统诊断、经授权的软件调试；禁止反作弊绕过、未授权注入、外挂开发。
 > 详见 [Docs/WARNING.zh.md](Docs/WARNING.zh.md) 与 [Docs/LEGAL.zh.md](Docs/LEGAL.zh.md)。
@@ -253,4 +253,5 @@ res/         manifest、图标（icon.ico）、版本资源
 | 0.2.0-alpha | 分阶段放开用户态危险能力；Ring 0 结束进程做成可选内核组件 |
 | 0.2.1-alpha | 启动向导、暗色主题、资源页细分、十六进制编辑器、内存编辑 |
 | 0.3.1-Assessment | ARK 化：折叠进程树、窗口管理、注册表、文件提权、系统调试会话、内核模块 / WMI / ETW、概览折线图 |
+| 0.3.2-Assessment | 驱动 ABI 5：MSR 访问按 CPUID 能力裁剪（Haswell / 非 Intel 上不再 0x3B SYSTEM_SERVICE_EXCEPTION 蓝屏），内核模块大小按驱动文件补齐，影子对比不再挤压表头，驱动分发包一键发布 |
 | 0.3.1-Assessment（阶段 A/B） | 快照数据模型 + 影子对比页：只读基线采集并存为带版本号的 JSONL，支持当前 vs 基线对比进程 / 服务 / 启动项 / 监听端口 / 驱动，内核视图如实说明不可用、不伪造 |

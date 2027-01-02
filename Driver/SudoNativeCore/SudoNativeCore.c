@@ -51,46 +51,110 @@ static BOOLEAN SnIsMsrAllowed(ULONG index)
     }
 }
 
-// 把当前线程临时绑到指定处理器再读/写 MSR，避免落到别的核上
-static ULONGLONG SnReadMsrOnProcessor(ULONG index, ULONG processorNumber)
+// ---------------- MSR 能力判定
+// 读一个本 CPU 上根本不存在的 MSR 会抛 #GP，内核里没被捕获就是这个蓝屏：
+// SYSTEM_SERVICE_EXCEPTION (0x3B)，faulting module = 本驱动。
+// 所以先按 CPUID 判断"这颗 CPU 到底有没有这个 MSR"，再决定碰不碰：
+//   * 0x198/0x199 是 Intel 的 P-state MSR，AMD 语义完全不同，非 Intel 一律不碰；
+//   * 0x770/0x774（HWP）只有 CPUID.06H:EAX[7]=1 的 Intel（Skylake 及以后）才有，
+//     Haswell 及更早读它必 #GP（本机 i5-4460 就是这样被蓝屏的）。
+static int SnCpuIsIntel(void)
 {
-    KAFFINITY affinity;
-    ULONGLONG value;
-
-    if (processorNumber == 0xFFFFFFFFUL) {
-        return __readmsr(index);
-    }
-
-    if (processorNumber >= SN_MAX_PROCESSOR)
-        processorNumber = 0;
-
-    affinity = ((KAFFINITY)1) << processorNumber;
-    KeSetSystemAffinityThread(affinity);
-    value = __readmsr(index);
-    KeRevertToUserAffinityThread();
-    return value;
+    int info[4] = { 0, 0, 0, 0 };
+    __cpuid(info, 0);
+    return info[1] == 0x756E6547 && info[3] == 0x49656E69 && info[2] == 0x6C65746E;
 }
 
-static ULONGLONG SnWriteMsrOnProcessor(ULONG index, ULONG processorNumber, ULONGLONG value)
+static BOOLEAN SnMsrSupported(ULONG index)
+{
+    int info[4] = { 0, 0, 0, 0 };
+
+    if (!SnCpuIsIntel())
+        return FALSE;
+
+    switch (index) {
+    case MSR_IA32_PERF_STATUS:
+    case MSR_IA32_PERF_CTL:
+        return TRUE;
+    case MSR_IA32_HWP_CAPABILITIES:
+    case MSR_IA32_HWP_REQUEST:
+        __cpuid(info, 6);
+        return (info[0] & (1 << 7)) != 0;
+    default:
+        return FALSE;
+    }
+}
+
+// CPUID 判完仍留一层兜底：万一某些虚拟化/固件实现不老实，异常只吃掉这一条指令，
+// 不要让它升级成整机蓝屏。
+static BOOLEAN SnTryReadMsr(ULONG index, ULONGLONG* value)
+{
+    __try {
+        *value = __readmsr(index);
+        return TRUE;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        *value = 0;
+        return FALSE;
+    }
+}
+
+static BOOLEAN SnTryWriteMsr(ULONG index, ULONGLONG value, ULONGLONG* previous)
+{
+    __try {
+        *previous = __readmsr(index);
+        __writemsr(index, value);
+        return TRUE;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return FALSE;
+    }
+}
+
+// 把当前线程临时绑到指定处理器再读/写 MSR，避免落到别的核上
+static BOOLEAN SnReadMsrOnProcessor(ULONG index, ULONG processorNumber, ULONGLONG* value)
 {
     KAFFINITY affinity;
-    ULONGLONG previous;
+    BOOLEAN ok;
 
-    if (processorNumber == 0xFFFFFFFFUL) {
-        previous = __readmsr(index);
-        __writemsr(index, value);
-        return previous;
-    }
+    *value = 0;
+    if (!SnMsrSupported(index))
+        return FALSE;
+
+    if (processorNumber == 0xFFFFFFFFUL)
+        return SnTryReadMsr(index, value);
 
     if (processorNumber >= SN_MAX_PROCESSOR)
         processorNumber = 0;
 
     affinity = ((KAFFINITY)1) << processorNumber;
     KeSetSystemAffinityThread(affinity);
-    previous = __readmsr(index);
-    __writemsr(index, value);
+    ok = SnTryReadMsr(index, value);
     KeRevertToUserAffinityThread();
-    return previous;
+    return ok;
+}
+
+static BOOLEAN SnWriteMsrOnProcessor(ULONG index, ULONG processorNumber, ULONGLONG value,
+                                     ULONGLONG* previous)
+{
+    KAFFINITY affinity;
+    BOOLEAN ok;
+
+    *previous = 0;
+    if (!SnMsrSupported(index))
+        return FALSE;
+
+    if (processorNumber == 0xFFFFFFFFUL)
+        return SnTryWriteMsr(index, value, previous);
+
+    if (processorNumber >= SN_MAX_PROCESSOR)
+        processorNumber = 0;
+
+    affinity = ((KAFFINITY)1) << processorNumber;
+    KeSetSystemAffinityThread(affinity);
+    ok = SnTryWriteMsr(index, value, previous);
+    KeRevertToUserAffinityThread();
+    return ok;
 }
 
 // ntddk.h 不保证带出 winnt.h 的进程访问掩码常量，这里补一份（值取自 winnt.h）
@@ -612,7 +676,7 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
         }
         response->AbiVersion = SN_KERNEL_ABI_VERSION;
         response->Capabilities = SN_CAP_TERMINATE | SN_CAP_MSR | SN_CAP_FILE_DELETE | SN_CAP_ENUM_PROCESS
-                                 | SN_CAP_TERMINATE_VERIFY;
+                                 | SN_CAP_TERMINATE_VERIFY | SN_CAP_MSR_CAPABILITY;
         response->Reserved[0] = 0;
         response->Reserved[1] = 0;
         outputLength = sizeof(SN_INFO_RESPONSE);
@@ -639,7 +703,13 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
 
-        response->Value = SnReadMsrOnProcessor(request->MsrIndex, request->ProcessorNumber);
+        if (!SnReadMsrOnProcessor(request->MsrIndex, request->ProcessorNumber, &response->Value)) {
+            response->Value = 0;
+            response->Status = STATUS_NOT_SUPPORTED; // 本机没有这个 MSR，不读也不猜
+            status = STATUS_SUCCESS;
+            outputLength = sizeof(SN_MSR_RESPONSE);
+            break;
+        }
         response->Status = 0;
         status = STATUS_SUCCESS;
         outputLength = sizeof(SN_MSR_RESPONSE);
@@ -665,8 +735,14 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
             break;
         }
 
-        response->Value = SnWriteMsrOnProcessor(request->MsrIndex, request->ProcessorNumber,
-                                                request->Value);
+        if (!SnWriteMsrOnProcessor(request->MsrIndex, request->ProcessorNumber, request->Value,
+                                   &response->Value)) {
+            response->Value = 0;
+            response->Status = STATUS_NOT_SUPPORTED;
+            status = STATUS_SUCCESS;
+            outputLength = sizeof(SN_MSR_RESPONSE);
+            break;
+        }
         response->Status = 0;
         status = STATUS_SUCCESS;
         outputLength = sizeof(SN_MSR_RESPONSE);
@@ -682,13 +758,25 @@ static NTSTATUS SnDispatchDeviceControl(PDEVICE_OBJECT deviceObject, PIRP irp)
         }
 
         response->ProcessorCount = KeNumberProcessors;
-        response->PerfStatus = SnReadMsrOnProcessor(MSR_IA32_PERF_STATUS, 0xFFFFFFFFUL);
-        response->PerfControl = SnReadMsrOnProcessor(MSR_IA32_PERF_CTL, 0xFFFFFFFFUL);
-        response->HwpCapabilities = SnReadMsrOnProcessor(MSR_IA32_HWP_CAPABILITIES, 0xFFFFFFFFUL);
-        response->HwpRequest = SnReadMsrOnProcessor(MSR_IA32_HWP_REQUEST, 0xFFFFFFFFUL);
+        response->Flags = 0;
+        response->PerfStatus = 0;
+        response->PerfControl = 0;
+        response->HwpCapabilities = 0;
+        response->HwpRequest = 0;
+        response->MaxNonTurboRatio = 0;
+
+        // 每一项都先过 CPUID：读不到就留 0 并清标志，绝不去碰不存在的 MSR
+        if (SnReadMsrOnProcessor(MSR_IA32_PERF_STATUS, 0xFFFFFFFFUL, &response->PerfStatus))
+            response->Flags |= SN_CLOCK_FLAG_PERF_AVAILABLE;
+        if (SnReadMsrOnProcessor(MSR_IA32_PERF_CTL, 0xFFFFFFFFUL, &response->PerfControl))
+            response->Flags |= SN_CLOCK_FLAG_PERF_CTL_AVAILABLE;
+        if (SnReadMsrOnProcessor(MSR_IA32_HWP_CAPABILITIES, 0xFFFFFFFFUL, &response->HwpCapabilities)
+            && SnReadMsrOnProcessor(MSR_IA32_HWP_REQUEST, 0xFFFFFFFFUL, &response->HwpRequest))
+            response->Flags |= SN_CLOCK_FLAG_HWP_AVAILABLE;
+
         // 0x198 的 [15:8] 是当前倍频，[47:32] 是最大非睿频倍频
         response->MaxNonTurboRatio = (response->PerfStatus >> 32) & 0xFFULL;
-        response->Status = 0;
+        response->Status = (response->Flags & SN_CLOCK_FLAG_PERF_AVAILABLE) ? 0 : STATUS_NOT_SUPPORTED;
         status = STATUS_SUCCESS;
         outputLength = sizeof(SN_CLOCK_RESPONSE);
         break;

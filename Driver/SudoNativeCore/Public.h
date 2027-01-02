@@ -83,15 +83,25 @@ typedef struct _SN_CLOCK_RESPONSE {
     ULONGLONG HwpCapabilities; // IA32_HWP_CAPABILITIES (0x770)
     ULONGLONG HwpRequest;      // IA32_HWP_REQUEST (0x774)
     ULONGLONG MaxNonTurboRatio; // 0x198[15:8] 对应的当前倍频上限参考
+    ULONG Flags;               // ABI 5 起：哪些 MSR 真的可读（见 SN_CLOCK_FLAG_*）
+    ULONG Reserved;
 } SN_CLOCK_RESPONSE, *PSN_CLOCK_RESPONSE;
 
-#define SN_KERNEL_ABI_VERSION 4
+// 哪些 MSR 在本机可用。为 0 的项表示"这颗 CPU 没有该 MSR"，对应字段一律是 0，
+// 用户态据此把写入入口禁用，而不是拿 0 当真实值去写。
+#define SN_CLOCK_FLAG_PERF_AVAILABLE 0x00000001
+#define SN_CLOCK_FLAG_PERF_CTL_AVAILABLE 0x00000002
+#define SN_CLOCK_FLAG_HWP_AVAILABLE 0x00000004
+
+#define SN_KERNEL_ABI_VERSION 5
 #define SN_CAP_TERMINATE 0x00000001
 #define SN_CAP_MSR 0x00000002
 #define SN_CAP_FILE_DELETE 0x00000004
 #define SN_CAP_ENUM_PROCESS 0x00000008
 // ABI 4 起：终止前按创建时间 + 映像名核对身份（Ring 0 不再裸按 PID 杀）
 #define SN_CAP_TERMINATE_VERIFY 0x00000010
+// ABI 5 起：MSR 访问按 CPUID 能力裁剪，读不到就报不支持（此前读不存在的 MSR 会 0x3B 蓝屏）
+#define SN_CAP_MSR_CAPABILITY 0x00000020
 
 #define SN_VERIFY_TIME_OK 0x00000001
 #define SN_VERIFY_NAME_OK 0x00000002

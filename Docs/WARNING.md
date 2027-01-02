@@ -3,7 +3,7 @@
 > 中文: [WARNING.zh.md](WARNING.zh.md)
 
 SudoNative (Sn) is a native Windows debugging / diagnostic toolbox whose goal is a defensive ARK tool.
-**v0.3.1-Assessment is a real ARK toolbox: it observes the system and, after explicit confirmation,
+**v0.3.2-Assessment is a real ARK toolbox: it observes the system and, after explicit confirmation,
 actually remediates** (terminate processes, adjust ACLs, edit memory in place, load optional kernel
 components).
 

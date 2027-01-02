@@ -1,4 +1,4 @@
-# 验收清单（v0.3.1-Assessment）
+# 验收清单（v0.3.2-Assessment）
 
 > English (default): [ACCEPTANCE.md](ACCEPTANCE.md)
 
@@ -340,3 +340,13 @@ WDK 10.0.22621（装在非系统盘）。
 - PPL 与 PPL 轻量级目标仍然拒绝，且不提供任何绕过手段；这与任务管理器的表现一致，不是能力缺口。
 - 测试只结束自己拉起的子进程；没有、也不会为了验证去结束系统进程或第三方进程。
 
+
+## 14. 内核 MSR 安全（ABI 5）
+
+* 没有 HWP 的 CPU（Haswell 及更早）打开行星齿轮变速箱不能蓝屏：驱动只在 `CPUID.06H:EAX[7]=1` 时才碰
+  0x770/0x774，且每次访问都套 `__try/__except`。
+* 这类 CPU 上 `IOCTL_SN_CPU_CLOCK_QUERY` 返回的 `Flags` 不含 `SN_CLOCK_FLAG_HWP_AVAILABLE`；面板显示
+  「本机 CPU 无 HWP（不读取）」并跳过 HWP 写入（PERF_CTL 仍可写）。
+* 非 Intel CPU 上两个 PERF MSR 都报不支持，写入在任何 IOCTL 之前就被拒绝。
+* 回归测试：在 Haswell 主机（虚拟机）加载驱动，打开行星齿轮变速箱，确认没有蓝屏；事件查看器无新的 0x3B
+  记录。

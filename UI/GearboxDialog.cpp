@@ -179,6 +179,9 @@ void GearboxPanel::refreshSnapshot()
 
     m_initialPerfControl = snapshot.perfControl;
     m_initialHwpRequest = snapshot.hwpRequest;
+    m_perfSupported = snapshot.perfSupported;
+    m_perfCtlSupported = snapshot.perfCtlSupported;
+    m_hwpSupported = snapshot.hwpSupported;
     m_currentRatio = static_cast<quint32>((snapshot.perfStatus >> 8) & 0xFF);
     m_maxRatio = static_cast<quint32>((snapshot.hwpCapabilities >> 8) & 0xFF);
     if (m_maxRatio == 0)
@@ -195,14 +198,17 @@ void GearboxPanel::refreshSnapshot()
     m_live->setText(QStringLiteral(
                         "PERF_STATUS 0x%1 → 当前 %2\n"
                         "PERF_CTL    0x%3\n"
-                        "HWP_CAP     0x%4 → 最高性能档 %5x\n"
-                        "HWP_REQUEST 0x%6")
+                        "HWP_CAP     %4\n"
+                        "HWP_REQUEST %5")
                         .arg(snapshot.perfStatus, 0, 16)
                         .arg(ratioText(snapshot.perfStatus))
                         .arg(snapshot.perfControl, 0, 16)
-                        .arg(snapshot.hwpCapabilities, 0, 16)
-                        .arg(m_maxRatio)
-                        .arg(snapshot.hwpRequest, 0, 16));
+                        .arg(m_hwpSupported ? QStringLiteral("0x%1 → 最高性能档 %2x")
+                                                  .arg(snapshot.hwpCapabilities, 0, 16)
+                                                  .arg(m_maxRatio)
+                                            : QStringLiteral("本机 CPU 无 HWP（不读取）"))
+                        .arg(m_hwpSupported ? QStringLiteral("0x%1").arg(snapshot.hwpRequest, 0, 16)
+                                            : QStringLiteral("本机 CPU 无 HWP（不读取）")));
 
     if (m_currentRatio > 0)
         m_ratio->setValue(static_cast<int>(m_currentRatio));
@@ -218,11 +224,19 @@ void GearboxPanel::applyRatio()
         QMessageBox::warning(this, QStringLiteral("倍频无效"), QStringLiteral("目标倍频必须大于 0。"));
         return;
     }
+    if (!m_perfSupported) {
+        QMessageBox::warning(this, QStringLiteral("本机不支持"),
+                             QStringLiteral("本机 CPU 没有 IA32_PERF_STATUS/IA32_PERF_CTL（非 Intel 或驱动版本过旧），"
+                                            "频率写入已禁用：读不存在的 MSR 会让整机 SYSTEM_SERVICE_EXCEPTION 蓝屏。"));
+        return;
+    }
 
     QMessageBox box(this);
     box.setWindowTitle(QStringLiteral("确认以内核身份写入 CPU 频率"));
     box.setIcon(QMessageBox::Warning);
-    box.setText(QStringLiteral("即将写入 IA32_PERF_CTL = %1x，并同步写入 HWP_REQUEST 期望档位。").arg(ratio));
+    box.setText(m_hwpSupported
+                    ? QStringLiteral("即将写入 IA32_PERF_CTL = %1x，并同步写入 HWP_REQUEST 期望档位。").arg(ratio)
+                    : QStringLiteral("即将写入 IA32_PERF_CTL = %1x（本机无 HWP，不会写 HWP_REQUEST）。").arg(ratio));
     box.setInformativeText(QStringLiteral("超频会提高功耗与温度，可能导致降频、蓝屏或硬件损伤；\n"
                                           "笔记本请先确认散热。写入后若系统不稳定，立即点“恢复默认”。"));
     box.setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
@@ -235,18 +249,23 @@ void GearboxPanel::applyRatio()
     const KernelAction perfResult = writePerfControl(perfCtl, processor);
     appendLog(perfResult.message);
 
-    // HWP 平台：期望性能档 [23:16]，最大档 [15:8]
-    const quint64 hwp = (static_cast<quint64>(ratio & 0xFF) << 16)
-                        | (static_cast<quint64>(ratio & 0xFF) << 8)
-                        | static_cast<quint64>(ratio & 0xFF);
-    const KernelAction hwpResult = writeHwpRequest(hwp, processor);
-    appendLog(hwpResult.message);
+    KernelAction hwpResult;
+    if (m_hwpSupported) {
+        // HWP 平台：期望性能档 [23:16]，最大档 [15:8]
+        const quint64 hwp = (static_cast<quint64>(ratio & 0xFF) << 16)
+                            | (static_cast<quint64>(ratio & 0xFF) << 8)
+                            | static_cast<quint64>(ratio & 0xFF);
+        hwpResult = writeHwpRequest(hwp, processor);
+        appendLog(hwpResult.message);
+    } else {
+        appendLog(QStringLiteral("本机无 HWP（CPUID.06H:EAX[7]=0），跳过 HWP_REQUEST 写入。"));
+    }
 
     AuditLog::instance().record(QStringLiteral("gearbox-msr-write"), 0, QString(), perfResult.ok,
                                 perfResult.win32Error,
-                                QStringLiteral("PERF_CTL=%1x HWP=%2x proc=%3")
+                                QStringLiteral("PERF_CTL=%1x HWP=%2 proc=%3")
                                     .arg(ratio)
-                                    .arg(ratio)
+                                    .arg(m_hwpSupported ? QStringLiteral("written") : QStringLiteral("unsupported"))
                                     .arg(processor));
 
     const CpuClockSnapshot after = queryCpuClock();
@@ -265,10 +284,19 @@ void GearboxPanel::applyRatio()
 void GearboxPanel::restoreDefault()
 {
     const quint32 processor = m_processor->currentData().toUInt();
-    const KernelAction perfResult = writePerfControl(m_initialPerfControl, processor);
-    appendLog(perfResult.message);
-    const KernelAction hwpResult = writeHwpRequest(m_initialHwpRequest, processor);
-    appendLog(hwpResult.message);
+    KernelAction perfResult;
+    if (m_perfCtlSupported) {
+        perfResult = writePerfControl(m_initialPerfControl, processor);
+        appendLog(perfResult.message);
+    } else {
+        appendLog(QStringLiteral("本机没有 IA32_PERF_CTL，跳过 PERF_CTL 恢复。"));
+    }
+    if (m_hwpSupported) {
+        const KernelAction hwpResult = writeHwpRequest(m_initialHwpRequest, processor);
+        appendLog(hwpResult.message);
+    } else {
+        appendLog(QStringLiteral("本机无 HWP，跳过 HWP_REQUEST 恢复。"));
+    }
 
     AuditLog::instance().record(QStringLiteral("gearbox-msr-restore"), 0, QString(), perfResult.ok, 0,
                                 QStringLiteral("恢复进入时的 PERF_CTL/HWP_REQUEST"));

@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(SudoNative VERSION 0.3.1 LANGUAGES C CXX)
+project(SudoNative VERSION 0.3.2 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
-# SudoNative (Sn) v0.3.1-Assessment
+# SudoNative (Sn) v0.3.2-Assessment
 # Windows 原生调试/诊断工具箱 —— V2：分阶段放开危险能力 + 详细资源视图
 # 构建要求：MSVC Build Tools 2022 x64 + Qt 6 Widgets (msvc2022_64, 动态链接)
 # 可选：Windows Driver Kit（仅用于构建 Driver/SudoNativeCore 内核组件）

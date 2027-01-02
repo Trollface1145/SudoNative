@@ -1,4 +1,4 @@
-# 构建说明（SudoNative v0.3.1-Assessment）
+# 构建说明（SudoNative v0.3.2-Assessment）
 
 > English (default): [BUILD.md](BUILD.md)
 

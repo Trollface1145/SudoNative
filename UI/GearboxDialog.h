@@ -37,6 +37,11 @@ private:
     quint64 m_initialHwpRequest = 0;
     quint32 m_maxRatio = 0;
     quint32 m_currentRatio = 0;
+    // 本机能力：Haswell 等没有 HWP，"写 HWP_REQUEST" 这种指令在内核里会直接 #GP 蓝屏，
+    // 所以驱动明确说不支持时，UI 连按钮都不给按。
+    bool m_perfSupported = false;
+    bool m_perfCtlSupported = false;
+    bool m_hwpSupported = false;
 };
 
 class GearboxDialog : public QDialog
