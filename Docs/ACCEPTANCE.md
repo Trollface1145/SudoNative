@@ -362,5 +362,5 @@ Known limits at this stage:
 * `IOCTL_SN_CPU_CLOCK_QUERY` on such a CPU returns `Flags` without `SN_CLOCK_FLAG_HWP_AVAILABLE`; the panel
   shows "no HWP on this CPU (not read)" and writing HWP is skipped (PERF_CTL may still be written).
 * On a non-Intel CPU both PERF MSRs are reported unsupported and the write path is refused before any IOCTL.
-* Regression test: load the driver on the Haswell host (VM), open 行星齿轮变速箱, confirm no bugcheck; then
+* Regression test (test bed: [KERNEL-TEST-VM.md](KERNEL-TEST-VM.md)): load the driver in a guest, open 行星齿轮变速箱, confirm no bugcheck; then
   check Event Viewer has no new 0x3B entry.

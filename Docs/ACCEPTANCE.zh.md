@@ -348,5 +348,5 @@ WDK 10.0.22621（装在非系统盘）。
 * 这类 CPU 上 `IOCTL_SN_CPU_CLOCK_QUERY` 返回的 `Flags` 不含 `SN_CLOCK_FLAG_HWP_AVAILABLE`；面板显示
   「本机 CPU 无 HWP（不读取）」并跳过 HWP 写入（PERF_CTL 仍可写）。
 * 非 Intel CPU 上两个 PERF MSR 都报不支持，写入在任何 IOCTL 之前就被拒绝。
-* 回归测试：在 Haswell 主机（虚拟机）加载驱动，打开行星齿轮变速箱，确认没有蓝屏；事件查看器无新的 0x3B
+* 回归测试（测试环境见 [KERNEL-TEST-VM.zh.md](KERNEL-TEST-VM.zh.md)）：在客户机加载驱动，打开行星齿轮变速箱，确认没有蓝屏；事件查看器无新的 0x3B
   记录。
