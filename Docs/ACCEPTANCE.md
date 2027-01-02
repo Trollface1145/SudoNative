@@ -61,7 +61,7 @@ rounds. Every item can be checked by hand on the build output.
 
 | ID | Check | How to verify |
 | --- | --- | --- |
-| E1 | Directories Core / UI / Driver / Docs / Tests / res | See repository root |
+| E1 | Directories `Core` / `UI` / `Driver` / `Docs` / `Tests` / `res` / `Tools` / `Plugins`; root files `README.md`, `README.zh.md`, `CMakeLists.txt`, `CMakePresets.json`, `build.bat`, `任务.txt`, `.gitignore` | See repository root |
 | E2 | Single-instance lock | A second launch activates the existing window and exits |
 | E3 | Build outputs not in Git | `.gitignore` ignores `build/`, `*.exe`, `*.dll`, … |
 | E4 | x64 build | CMake asserts `CMAKE_SIZEOF_VOID_P == 8`; dumpbin / Task Manager shows 64-bit |

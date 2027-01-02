@@ -60,7 +60,7 @@
 
 | 编号 | 验收点 | 判定方式 |
 | --- | --- | --- |
-| E1 | 目录含 Core / UI / Plugins / Docs / Tests | 见仓库根目录 |
+| E1 | 目录含 `Core` / `UI` / `Driver` / `Docs` / `Tests` / `res` / `Tools` / `Plugins`；根目录文件含 `README.md`、`README.zh.md`、`CMakeLists.txt`、`CMakePresets.json`、`build.bat`、`任务.txt`、`.gitignore` | 见仓库根目录 |
 | E2 | 单实例锁 | 二次启动时激活已有窗口并退出新进程 |
 | E3 | 构建产物不进 Git | `.gitignore` 忽略 `build/`、`*.exe`、`*.dll` 等 |
 | E4 | x64 构建确认 | CMake 校验 `CMAKE_SIZEOF_VOID_P == 8`；Dumpbin / 任务管理器显示 64 位 |

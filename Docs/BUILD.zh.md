@@ -6,7 +6,7 @@
 
 产物只认一个由 CMake 生成的串，别处不要手写版本：
 
-`V<主.次.修订> Build<序号>-<YYMMDD>-Assessment[_Portable]`，例如 `V0.3.8 Build22-270102-Assessment`
+`V<主.次.修订> Build<序号>-<YYMMDD>-<阶段>[_Portable]`，例如 `V0.3.8 Build22-270102-Assessment`
 
 | 组成 | 来源 | 覆盖方式 |
 | --- | --- | --- |

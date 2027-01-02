@@ -25,6 +25,5 @@ CMakeUserPresets.json
 audit/
 *.dmp
 
-# 本地任务书与安装日志（不公开）
-任务.txt
+# 本地安装日志（任务书 任务.txt 已入库，见 Docs/REQUIREMENTS_V2.md）
 aqtinstall.log
