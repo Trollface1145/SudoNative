@@ -39,6 +39,20 @@ QLabel* hintLabel(const QString& text, QWidget* parent)
     return label;
 }
 
+// 单行说明条：只占一行高度，长说明进 tooltip。窄面板里折行会把下方的表挤扁甚至叠字。
+QLabel* inlineHint(const QString& text, const QString& tooltip, QWidget* parent)
+{
+    auto* label = new QLabel(text, parent);
+    label->setObjectName(QStringLiteral("HintText"));
+    label->setWordWrap(false);
+    label->setToolTip(tooltip.isEmpty() ? text : tooltip);
+    QSizePolicy policy = label->sizePolicy();
+    policy.setHorizontalPolicy(QSizePolicy::Ignored); // 不把长文本算进最小宽度
+    policy.setVerticalPolicy(QSizePolicy::Fixed);
+    label->setSizePolicy(policy);
+    return label;
+}
+
 QLabel* sectionTitle(const QString& text, QWidget* parent)
 {
     auto* label = new QLabel(text, parent);
@@ -363,7 +377,9 @@ void ShadowDiffPage::buildUi()
     auto* userLayout = new QVBoxLayout(userPanel);
     userLayout->setContentsMargins(8, 8, 8, 8);
     userLayout->setSpacing(6);
-    userLayout->addWidget(hintLabel(QStringLiteral("Toolhelp + OpenProcess + 令牌查询。打不开的进程标「拒绝访问」，不填 0。"), userPanel));
+    userLayout->addWidget(inlineHint(QStringLiteral("用户态只读采集"),
+                                     QStringLiteral("Toolhelp + OpenProcess + 令牌查询。打不开的进程标「拒绝访问」，不填 0。"),
+                                     userPanel));
 
     m_processView = new QTableView(userPanel);
     m_processModel = new ProcessSnapshotModel(m_processView);
@@ -377,17 +393,29 @@ void ShadowDiffPage::buildUi()
     m_processView->setSortingEnabled(false);
     m_processView->verticalHeader()->setVisible(false);
     m_processView->verticalHeader()->setDefaultSectionSize(24);
-    m_processView->horizontalHeader()->setHighlightSections(false);
-    m_processView->horizontalHeader()->setStretchLastSection(true);
-    m_processView->setColumnWidth(0, 64);
-    m_processView->setColumnWidth(1, 150);
-    m_processView->setColumnWidth(2, 64);
-    m_processView->setColumnWidth(3, 240);
-    m_processView->setColumnWidth(4, 130);
-    m_processView->setColumnWidth(5, 80);
-    m_processView->setColumnWidth(6, 120);
-    m_processView->setColumnWidth(7, 60);
-    m_processView->setColumnWidth(8, 70);
+    // 列宽策略：固定的给表头留够宽度（表头被压成「大」就是没留够），文本列用 Stretch 自适应，
+    // 不用 stretchLastSection —— 面板一窄它会把最后一列（表头）压扁。
+    auto* processHeader = m_processView->horizontalHeader();
+    processHeader->setHighlightSections(false);
+    processHeader->setStretchLastSection(false);
+    processHeader->setSectionResizeMode(0, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(1, QHeaderView::Stretch);
+    processHeader->setSectionResizeMode(2, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(3, QHeaderView::Stretch);
+    processHeader->setSectionResizeMode(4, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(5, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(6, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(7, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(8, QHeaderView::Fixed);
+    processHeader->setSectionResizeMode(9, QHeaderView::Fixed);
+    m_processView->setColumnWidth(0, 60);
+    m_processView->setColumnWidth(2, 60);
+    m_processView->setColumnWidth(4, 96);
+    m_processView->setColumnWidth(5, 76);
+    m_processView->setColumnWidth(6, 96);
+    m_processView->setColumnWidth(7, 52);
+    m_processView->setColumnWidth(8, 56);
+    m_processView->setColumnWidth(9, 60);
     userLayout->addWidget(m_processView, 1);
     splitter->addWidget(userPanel);
 
@@ -396,7 +424,7 @@ void ShadowDiffPage::buildUi()
     kernelLayout->setContentsMargins(8, 8, 8, 8);
     kernelLayout->setSpacing(6);
 
-    m_kernelHint = hintLabel(QStringLiteral("正在查询内核组件状态…"), kernelPanel);
+    m_kernelHint = inlineHint(QStringLiteral("正在查询内核组件状态…"), QString(), kernelPanel);
     kernelLayout->addWidget(m_kernelHint);
 
     auto* kernelSplitter = new QSplitter(Qt::Vertical, kernelPanel);
@@ -412,11 +440,17 @@ void ShadowDiffPage::buildUi()
     m_kernelProcessView->setWordWrap(false);
     m_kernelProcessView->verticalHeader()->setVisible(false);
     m_kernelProcessView->verticalHeader()->setDefaultSectionSize(24);
-    m_kernelProcessView->horizontalHeader()->setHighlightSections(false);
-    m_kernelProcessView->horizontalHeader()->setStretchLastSection(true);
-    m_kernelProcessView->setColumnWidth(0, 64);
-    m_kernelProcessView->setColumnWidth(1, 64);
-    m_kernelProcessView->setColumnWidth(2, 150);
+    auto* kernelHeader = m_kernelProcessView->horizontalHeader();
+    kernelHeader->setHighlightSections(false);
+    kernelHeader->setStretchLastSection(false);
+    kernelHeader->setSectionResizeMode(0, QHeaderView::Fixed);
+    kernelHeader->setSectionResizeMode(1, QHeaderView::Fixed);
+    kernelHeader->setSectionResizeMode(2, QHeaderView::Stretch);
+    kernelHeader->setSectionResizeMode(3, QHeaderView::Fixed);
+    kernelHeader->setSectionResizeMode(4, QHeaderView::Fixed);
+    kernelHeader->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_kernelProcessView->setColumnWidth(0, 60);
+    m_kernelProcessView->setColumnWidth(1, 60);
     m_kernelProcessView->setColumnWidth(3, 56);
     m_kernelProcessView->setColumnWidth(4, 56);
     m_kernelProcessView->setColumnWidth(5, 56);
@@ -430,20 +464,33 @@ void ShadowDiffPage::buildUi()
     m_moduleView->setAlternatingRowColors(true);
     m_moduleView->verticalHeader()->setVisible(false);
     m_moduleView->verticalHeader()->setDefaultSectionSize(24);
-    m_moduleView->horizontalHeader()->setHighlightSections(false);
-    m_moduleView->horizontalHeader()->setStretchLastSection(true);
-    m_moduleView->setColumnWidth(0, 220);
-    m_moduleView->setColumnWidth(1, 130);
+    auto* moduleHeader = m_moduleView->horizontalHeader();
+    moduleHeader->setHighlightSections(false);
+    moduleHeader->setStretchLastSection(false);
+    moduleHeader->setSectionResizeMode(0, QHeaderView::Stretch);
+    moduleHeader->setSectionResizeMode(1, QHeaderView::Fixed);
+    moduleHeader->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_moduleView->setColumnWidth(1, 150);
+    m_moduleView->setColumnWidth(2, 76);
     kernelSplitter->addWidget(m_moduleView);
     kernelSplitter->setStretchFactor(0, 3);
     kernelSplitter->setStretchFactor(1, 2);
+    kernelSplitter->setSizes({ 240, 160 });
+    kernelSplitter->setMinimumHeight(150);
     kernelLayout->addWidget(kernelSplitter, 1);
-    kernelLayout->addWidget(hintLabel(QStringLiteral("上方内核进程表来自 IOCTL_SN_ENUM_PROCESS（NtQuerySystemInformation 的真实返回），"
-                                                   "下方是 EnumDeviceDrivers 返回的内核模块。驱动不可用时整块不显示数据，也不伪造。"),
-                                      kernelPanel));
+    kernelLayout->addWidget(inlineHint(QStringLiteral("上表：IOCTL_SN_ENUM_PROCESS 真实返回；下表：EnumDeviceDrivers"),
+                                       QStringLiteral("上方内核进程表来自 IOCTL_SN_ENUM_PROCESS"
+                                                      "（NtQuerySystemInformation 的真实返回），下方是 EnumDeviceDrivers 返回的内核模块。"
+                                                      "驱动不可用时整块不显示数据，也不伪造。"),
+                                       kernelPanel));
     splitter->addWidget(kernelPanel);
+    // 左 3 : 右 2 只作为初始比例；两侧都给最小宽度，窄屏下可拖动，不会把某一侧压成一条缝
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
+    splitter->setSizes({ 620, 420 });
+    userPanel->setMinimumWidth(340);
+    kernelPanel->setMinimumWidth(300);
+    splitter->setMinimumHeight(200);
     root->addWidget(splitter, 3);
 
     // ---------------- 差异列表
@@ -468,13 +515,18 @@ void ShadowDiffPage::buildUi()
     m_diffTable->setShowGrid(false);
     m_diffTable->verticalHeader()->setVisible(false);
     m_diffTable->verticalHeader()->setDefaultSectionSize(24);
-    m_diffTable->horizontalHeader()->setHighlightSections(false);
-    m_diffTable->horizontalHeader()->setStretchLastSection(true);
-    m_diffTable->setColumnWidth(0, 80);
-    m_diffTable->setColumnWidth(1, 90);
-    m_diffTable->setColumnWidth(2, 200);
-    m_diffTable->setColumnWidth(3, 240);
-    m_diffTable->setColumnWidth(4, 260);
+    auto* diffHeader = m_diffTable->horizontalHeader();
+    diffHeader->setHighlightSections(false);
+    diffHeader->setStretchLastSection(false);
+    diffHeader->setSectionResizeMode(0, QHeaderView::Fixed);
+    diffHeader->setSectionResizeMode(1, QHeaderView::Fixed);
+    diffHeader->setSectionResizeMode(2, QHeaderView::Stretch);
+    diffHeader->setSectionResizeMode(3, QHeaderView::Stretch);
+    diffHeader->setSectionResizeMode(4, QHeaderView::Stretch);
+    diffHeader->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_diffTable->setColumnWidth(0, 76);
+    m_diffTable->setColumnWidth(1, 88);
+    m_diffTable->setColumnWidth(5, 210);
     diffLayout->addWidget(m_diffTable, 1);
 
     m_evidenceLabel = hintLabel(QStringLiteral("选中一行看证据；双击带 PID 的行会跳到进程表选中该进程。差异不等于恶意。"),
@@ -800,16 +852,20 @@ void ShadowDiffPage::refreshKernelView()
     m_kernelProcessView->setMinimumHeight(m_kernelView.processViewAvailable ? 160 : 0);
     m_moduleView->setVisible(m_kernelView.moduleViewAvailable);
 
+    // 说明只占一行（详细原因进 tooltip），避免长 NTSTATUS 文案折行后把下面的表挤扁
+    QString hintText;
+    QString hintTip;
     if (m_kernelView.processViewAvailable) {
-        m_kernelHint->setText(QStringLiteral("内核进程视图可用：%1").arg(m_kernelView.processViewReason));
+        hintText = QStringLiteral("内核进程视图可用（只读 IOCTL）");
+        hintTip = m_kernelView.processViewReason;
     } else {
-        m_kernelHint->setText(QStringLiteral("内核进程视图不可用（已禁用，不伪造数据）：%1")
-                                  .arg(m_kernelView.processViewReason));
+        hintText = QStringLiteral("内核进程视图不可用（已禁用，不伪造数据）");
+        hintTip = m_kernelView.processViewReason;
     }
-    if (!m_kernelView.moduleViewAvailable) {
-        m_kernelHint->setText(m_kernelHint->text()
-                              + QStringLiteral("\n内核模块列表也不可用（EnumDeviceDrivers 没有返回数据）。"));
-    }
+    if (!m_kernelView.moduleViewAvailable)
+        hintTip += QStringLiteral("\n内核模块列表也不可用（EnumDeviceDrivers 没有返回数据）。");
+    m_kernelHint->setText(hintText);
+    m_kernelHint->setToolTip(hintTip);
 
     recomputeDiff();
 }

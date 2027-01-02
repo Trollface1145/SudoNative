@@ -1,5 +1,6 @@
 #include "Core/ReadOnlyQueries.h"
 
+#include <QFileInfo>
 #include <QHash>
 
 #include <windows.h>
@@ -101,6 +102,21 @@ QVector<KernelModuleEntry> queryKernelModules(QString* error)
         wchar_t fullPath[MAX_PATH] = {};
         if (GetDeviceDriverFileNameW(addresses[static_cast<qsizetype>(i)], fullPath, MAX_PATH))
             entry.fullPath = QString::fromWCharArray(fullPath);
+
+        // EnumDeviceDrivers 不返回镜像大小；按驱动文件大小补一个只读近似值。
+        // 取不到就保持 0（UI 显示 0 B），绝不用别的模块大小顶替。
+        if (!entry.fullPath.isEmpty()) {
+            QString filePath = entry.fullPath;
+            if (filePath.startsWith(QStringLiteral("\\??\\")))
+                filePath.remove(0, 4);
+            if (filePath.startsWith(QStringLiteral("\\SystemRoot"), Qt::CaseInsensitive)) {
+                const QString root = qEnvironmentVariable("SystemRoot");
+                filePath = root + filePath.mid(11); // 去掉 "\SystemRoot"，保留后面的 "\System32\..."
+            }
+            const QFileInfo info(filePath);
+            if (info.exists() && info.size() > 0)
+                entry.imageSize = quint64(info.size());
+        }
 
         if (entry.baseName.isEmpty() && entry.fullPath.isEmpty())
             continue;

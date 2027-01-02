@@ -450,8 +450,15 @@ static NTSTATUS SnCollectProcessList(PVOID* bufferOut, PULONG sizeOut)
             return status;
         }
 
+        // 用实际返回长度而不是分配长度：分配长度留着 64KB 余量时，缓冲区尾部是未初始化内存，
+        // 拿它当 bufferEnd 会让后面所有边界校验形同虚设（链接指针一旦错就会走出真实数据）。
+        if (needed == 0 || needed > size) {
+            ExFreePoolWithTag(buffer, SN_POOL_TAG);
+            return STATUS_INTERNAL_ERROR;
+        }
+
         *bufferOut = buffer;
-        *sizeOut = size;
+        *sizeOut = needed;
         return STATUS_SUCCESS;
     }
     return STATUS_INSUFFICIENT_RESOURCES;
@@ -470,6 +477,9 @@ static BOOLEAN SnProcessEntrySane(PSN_PROCESS_INFO_FIELDS entry, PUCHAR bufferSt
     if ((ULONG_PTR)entry->UniqueProcessId > SN_ENUM_MAX_SANE_PROCESSES)
         return FALSE;
     if (entry->NextEntryOffset != 0 && entry->NextEntryOffset < sizeof(SN_PROCESS_INFO_FIELDS))
+        return FALSE;
+    // 链接偏移必须落在缓冲区内，否则第二遍遍历会走出真实数据
+    if (entry->NextEntryOffset != 0 && self + entry->NextEntryOffset > bufferEnd)
         return FALSE;
     return TRUE;
 }
