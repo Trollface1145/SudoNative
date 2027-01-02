@@ -507,8 +507,18 @@ TrendChart* ResourcePage::addChart(QWidget* parent, const QString& title, const 
     chart->setSubtitle(subtitle);
     chart->setUnit(unit);
     chart->setSeriesColor(accentStart ? Theme::accentStart() : Theme::accentEnd());
+    chart->setProperty("accentStart", accentStart);
     chart->setCapacity(120);
     return chart;
+}
+
+void ResourcePage::applyAccentTheme()
+{
+    // 建图时按当时主题色着色，这里按创建时记下的 accentStart 标记重刷一遍
+    for (TrendChart* chart : findChildren<TrendChart*>()) {
+        const bool start = chart->property("accentStart").toBool();
+        chart->setSeriesColor(start ? Theme::accentStart() : Theme::accentEnd());
+    }
 }
 
 void ResourcePage::ensureCoreRows(int count)

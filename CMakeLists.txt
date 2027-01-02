@@ -109,6 +109,8 @@ set(SN_CORE_SOURCES
     Core/ReadOnlyQueries.cpp
     Core/Settings.h
     Core/Settings.cpp
+    Core/Personalization.h
+    Core/Personalization.cpp
     Core/NativeApi.h
     Core/NativeApi.cpp
     Core/GpuMetrics.h
@@ -231,6 +233,12 @@ set(SN_UI_SOURCES
     UI/StartupDialog.cpp
     UI/SettingsDialog.h
     UI/SettingsDialog.cpp
+    UI/PersonalizePage.h
+    UI/PersonalizePage.cpp
+    UI/QuickChips.h
+    UI/QuickChips.cpp
+    UI/BackdropLayer.h
+    UI/BackdropLayer.cpp
     UI/ReadOnlyPages.h
     UI/ReadOnlyPages.cpp
     UI/ToolsPages.h
@@ -329,6 +337,7 @@ if(SN_BUILD_TESTS)
         Core/ProcessActions.cpp
         Core/ReadOnlyQueries.cpp
         Core/Settings.cpp
+        Core/Personalization.cpp
         Core/NativeApi.cpp
         Core/SystemMetrics.cpp
         Core/IntegrityActions.cpp
@@ -367,6 +376,7 @@ if(SN_BUILD_TESTS)
     )
     target_link_libraries(SnSmoke PRIVATE
         Qt6::Core
+        Qt6::Gui
         Qt6::Network
         psapi
         advapi32

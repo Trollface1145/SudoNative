@@ -377,3 +377,26 @@ Known limits at this stage:
 * Reconfigure with `-DSN_PORTABLE=ON` -> the string ends with `_Portable`, and `Tools\Make-AppBundle.ps1 -Portable`
   produces a package without Qt / VC runtime DLLs.
 * `Tools\Make-AppBundle.ps1` output name equals the PE `ProductVersion` (with spaces replaced by `-`).
+## 16. Personalization (background / theme colour / custom chips / window mask)
+
+* Open `小工具` -> second-level chip `个性化` (page 15). The page opens without touching the top-level
+  bar count (still 11 buttons, no clipped label at 1280 width).
+* Background: pick a picture -> it appears behind the pages, the cards/tables stay translucent, and
+  `qApp` stylesheet contains the transparent-page rule. Change fit mode / blur / opacity / scrim and the
+  picture follows immediately. Deleting the file and reopening the app must not leave a half-enabled
+  backdrop: `personalization.ini` records `enabled=false` when the file is gone.
+* Theme colour: pick a preset or a custom colour -> buttons, nav highlight, table selection, trend
+  charts and sparklines all change; the second gradient stop is derived, not hand-set. A very bright
+  choice is darkened into 28-55 % lightness so white button text stays readable; `品牌蓝青` restores
+  the default.
+* Custom chips: check entries and reorder them -> the top bar's quick-chip row follows at once, and
+  every chip still does the same thing as its menu counterpart. The worst case (two chips) still fits
+  1262 px (`SnUiSmoke` prints the measured width).
+* Window mask: enable it at 25 % -> whole window dims, `QWidget::childAt(window centre)` is *not* the
+  mask (mouse events pass through), and every button / table / scroll wheel keeps working.
+* `恢复默认外观` clears all of the above; safety, mode and sampling settings are untouched.
+* Automated cover: `SnSmoke` checks defaults, colour normalisation, clamping (blur 24 / opacity 10 /
+  scrim 80 / mask 70), unknown-chip filtering and restore-after-test; `SnUiSmoke` checks the four parts
+  exist, pass-through attributes, backdrop visibility + glass rule, blur actually changes the composed
+  image, accent reaches Theme *and* the stylesheet, chip row rebuild, mask coverage + click-through, and
+  that the run restores the user's own appearance.

@@ -38,6 +38,7 @@
 #include "Core/ShadowDiff.h"
 #include "Core/Inspector.h"
 #include "Core/NmfReport.h"
+#include "Core/Personalization.h"
 #include "Core/Rules.h"
 #include "Core/SnTrace.h"
 #include "Core/SystemCheck.h"
@@ -1139,6 +1140,72 @@ int main(int argc, char** argv)
               QStringLiteral("结束：拒绝自身按“准入拒绝”分类"), selfKill.message);
         check(Sn::terminateStatusText(Sn::TerminateStatus::PidReused).contains(QStringLiteral("复用")),
               QStringLiteral("状态：分类文案含“复用”"));
+    }
+
+    // 29. 个性化配置：默认值、白名单过滤、数值钳制、主题色推导（不碰界面）
+    {
+        const Sn::PersonalizeConfig backup = Sn::Personalization::load();
+        const Sn::PersonalizeConfig defaults = Sn::Personalization::defaults();
+        check(!defaults.accent.isCustom(), QStringLiteral("个性化：默认不带自定义主题色"));
+        check(defaults.quickChips.contains(QStringLiteral("personalize")),
+              QStringLiteral("个性化：默认顶栏含个性化入口"),
+              defaults.quickChips.join(QLatin1Char('/')));
+
+        // 颜色归一：大小写/少了 # 都要能认；乱七八糟的输入要拒
+        check(Sn::Personalization::normalizeHex(QStringLiteral("2563eb")) == QStringLiteral("#2563EB"),
+              QStringLiteral("个性化：颜色归一化"));
+        check(Sn::Personalization::normalizeHex(QStringLiteral("not-a-color")).isEmpty(),
+              QStringLiteral("个性化：非法颜色被拒"));
+
+        // 太亮的基色要按可读性压暗，否则白字糊成一片
+        const Sn::AccentConfig bright = Sn::Personalization::deriveAccent(QColor(0xFF, 0xFF, 0xFF));
+        const QColor brightStart(bright.start);
+        check(brightStart.isValid() && brightStart.lightness() <= 150,
+              QStringLiteral("个性化：亮色被压暗到可读范围"),
+              QStringLiteral("%1 lightness=%2").arg(bright.start).arg(brightStart.lightness()));
+        check(bright.end != bright.start && !bright.end.isEmpty(),
+              QStringLiteral("个性化：末端色由基色推导"), bright.end);
+
+        // 存盘再读：越界数值钳制、未知控件 id 丢弃、消失的图片不让"启用"挂着
+        Sn::PersonalizeConfig dirty = defaults;
+        dirty.backdrop.enabled = true;
+        dirty.backdrop.path = QStringLiteral("D:\\definitely-not-here\\wall.png");
+        dirty.backdrop.blur = 999;
+        dirty.backdrop.opacity = 1;
+        dirty.backdrop.scrimStrength = 500;
+        dirty.mask.strength = 999;
+        dirty.quickChips = { QStringLiteral("personalize"), QStringLiteral("ghost-id"),
+                             QStringLiteral("personalize"), QStringLiteral("audit") };
+        Sn::Personalization::save(dirty);
+
+        const Sn::PersonalizeConfig loaded = Sn::Personalization::load();
+        check(loaded.backdrop.blur == 24, QStringLiteral("个性化：模糊上限钳到 24"),
+              QString::number(loaded.backdrop.blur));
+        check(loaded.backdrop.opacity == 10, QStringLiteral("个性化：背景不透明度下限钳到 10"),
+              QString::number(loaded.backdrop.opacity));
+        check(loaded.backdrop.scrimStrength == 80, QStringLiteral("个性化：背景蒙板强度钳到 80"),
+              QString::number(loaded.backdrop.scrimStrength));
+        check(loaded.mask.strength == 70, QStringLiteral("个性化：窗口蒙板强度钳到 70"),
+              QString::number(loaded.mask.strength));
+        check(!loaded.backdrop.enabled, QStringLiteral("个性化：图片不存在时不留“已启用”假状态"));
+        check(loaded.quickChips == QStringList({ QStringLiteral("personalize"),
+                                                 QStringLiteral("audit") }),
+              QStringLiteral("个性化：未知控件丢弃、重复去重"),
+              loaded.quickChips.join(QLatin1Char('/')));
+
+        // 蒙板色：索引 2 = 主题色
+        const QColor accent(0xE1, 0x1D, 0x48);
+        check(Sn::Personalization::maskColor(2, accent).name() == accent.name(),
+              QStringLiteral("个性化：蒙板取主题色"));
+        check(Sn::Personalization::maskColor(0, accent).lightness() < 60,
+              QStringLiteral("个性化：近黑蒙板确实是深色"));
+
+        // 收尾：恢复用户原有配置（测试不许改用户外观）
+        Sn::Personalization::save(backup);
+        const Sn::PersonalizeConfig restored = Sn::Personalization::load();
+        check(restored.quickChips == backup.quickChips,
+              QStringLiteral("个性化：测试结束后恢复原配置"),
+              restored.quickChips.join(QLatin1Char('/')));
     }
 
     out << "\n结果：" << (g_failures == 0 ? QStringLiteral("全部通过") : QStringLiteral("有失败项"))

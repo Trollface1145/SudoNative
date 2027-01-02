@@ -248,6 +248,8 @@ void ProcessPage::buildUi()
     for (int column = 0; column < 3; ++column)
         chartGrid->setColumnStretch(column, 1);
 
+    applyAccentTheme();
+
     // 两行卡片：不允许再写死 196/206 那种单行时代的高度。容器比 QGridLayout 的最小高度还矮时，
     // 网格会把第二行往上挪、卡片却保持 132 的最小高度，结果就是"选中进程"那行压住"整机"那行。
     constexpr int chartRows = 2;
@@ -761,6 +763,18 @@ void ProcessPage::kernelTerminate()
     DangerDialogs::showNativeResult(this, QStringLiteral("Ring 0 结束进程"), action.ok, action.message,
                                     action.win32Error, action.ntstatus);
     m_sampler->requestRefresh();
+}
+
+void ProcessPage::applyAccentTheme()
+{
+    if (!m_systemCpuChart)
+        return;   // buildUi 之前调用：等控件建好再着色
+    const QColor start = Theme::accentStart();
+    const QColor end = Theme::accentEnd();
+    for (TrendChart* chart : { m_systemCpuChart, m_processCpuChart, m_systemDiskChart })
+        chart->setSeriesColor(start);
+    for (TrendChart* chart : { m_systemMemoryChart, m_processMemoryChart, m_processDiskChart })
+        chart->setSeriesColor(end);
 }
 
 void ProcessPage::setReadOnly(bool readOnly)

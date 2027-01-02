@@ -27,6 +27,8 @@ public:
     explicit ResourcePage(QWidget* parent = nullptr);
     void setRefreshInterval(int intervalMs);
     void refreshNow();
+    // 主题色变更后重新给曲线着色
+    void applyAccentTheme();
 
 private:
     void buildUi();

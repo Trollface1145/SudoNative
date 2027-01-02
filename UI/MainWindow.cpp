@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -24,8 +25,10 @@
 
 #include "Core/AuditLog.h"
 #include "Core/KernelLink.h"
+#include "Core/Personalization.h"
 #include "Core/ProcessSampler.h"
 #include "Core/Settings.h"
+#include "UI/BackdropLayer.h"
 #include "UI/CrosshairPicker.h"
 #include "UI/DangerDialogs.h"
 #include "UI/Dialogs.h"
@@ -38,6 +41,8 @@
 #include "UI/ReadOnlyPages.h"
 #include "UI/InspectorPage.h"
 #include "UI/NmfPage.h"
+#include "UI/PersonalizePage.h"
+#include "UI/QuickChips.h"
 #include "UI/RulesPage.h"
 #include "UI/SystemCheckPage.h"
 #include "UI/ShadowDiffPage.h"
@@ -89,6 +94,10 @@ const NavGroupEntry kNavGroups[] = {
     { 11, "分析", "时间线 / 回放" },
     { 13, "体检", "系统体检" },
     { 14, "体检", "只读规则" },
+    // 个性化也挂在分组里：一级栏已经 11 个按钮，再塞第 12 个会把文字挤裁。
+    // 分组首页（7）必须自己也作为成员登记，否则 mappedPages 会漏掉它。
+    { 7, "小工具", "窗口 / 菜单 / 注册表" },
+    { 15, "小工具", "个性化" },
 };
 
 } // namespace
@@ -96,7 +105,7 @@ const NavGroupEntry kNavGroups[] = {
 MainWindow::MainWindow(bool startFullMode, QWidget* parent)
     : QMainWindow(parent)
 {
-    setWindowTitle(QStringLiteral("SudoNative 0.3.1-Assessment"));
+    setWindowTitle(QStringLiteral("SudoNative ") + QStringLiteral(SN_VERSION_STRING));
 
     const QRect available = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
     resize(qMin(1380, available.width() - 40), qMin(900, available.height() - 60));
@@ -122,6 +131,7 @@ MainWindow::MainWindow(bool startFullMode, QWidget* parent)
     clampToScreen();
 
     applyAppearance();
+    applyPersonalization();
 
     m_sampler->startSampling(AppSettings::refreshIntervalMs());
 
@@ -152,10 +162,14 @@ MainWindow::~MainWindow()
 void MainWindow::buildUi()
 {
     auto* central = new QWidget(this);
-    central->setObjectName(QStringLiteral("PageRoot"));
+    central->setObjectName(QStringLiteral("WindowRoot"));
     auto* root = new QVBoxLayout(central);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
+
+    // 背景层先建、最后 lower()：永远垫在导航与页面底下，不吃鼠标
+    m_backdrop = new BackdropLayer(central);
+    m_backdrop->hide();
 
     m_navBar = new NavBar(central);
     for (const NavTopEntry& entry : kNavTop)
@@ -184,6 +198,7 @@ void MainWindow::buildUi()
     m_nmfPage = new NmfPage(m_stack);
     m_systemCheckPage = new SystemCheckPage(m_stack);
     m_rulesPage = new RulesPage(m_stack);
+    m_personalizePage = new PersonalizePage(m_stack);
 
     // 小工具：窗口管理 / 右键菜单管理 / 注册表管理
     auto* toolsHost = new QWidget(m_stack);
@@ -214,9 +229,15 @@ void MainWindow::buildUi()
     m_stack->addWidget(m_nmfPage);
     m_stack->addWidget(m_systemCheckPage);
     m_stack->addWidget(m_rulesPage);
+    m_stack->addWidget(m_personalizePage);
 
     root->addWidget(m_stack, 1);
     setCentralWidget(central);
+    m_backdrop->lower();
+
+    // 窗口蒙板：整窗最上层，WA_TransparentForMouseEvents 让点击全部穿透
+    m_mask = new DimMask(this);
+    m_mask->hide();
 
     // 状态栏
     auto* bar = statusBar();
@@ -311,6 +332,14 @@ void MainWindow::buildUi()
         m_snTracePage->setTargetPid(pid);
     });
 
+    connect(m_personalizePage, &PersonalizePage::appearanceChanged, this,
+            [this]() { applyPersonalization(); });
+    connect(m_personalizePage, &PersonalizePage::quickChipsChanged, this,
+            &MainWindow::applyQuickChips);
+    connect(m_personalizePage, &PersonalizePage::userMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 6000);
+    });
+
     m_navBar->setCurrentIndex(0);
 }
 
@@ -318,6 +347,12 @@ void MainWindow::buildNavActions()
 {
     auto* right = m_navBar->rightArea();
     auto* rightLayout = qobject_cast<QHBoxLayout*>(right->layout());
+
+    // 自定义控件：用户自己挑的快捷入口，排在最左边（状态 chip 与菜单固定在最右）
+    m_quickChips = new QuickChips(right);
+    rightLayout->addWidget(m_quickChips);
+    rightLayout->setSpacing(6);   // 顶栏右侧收紧一点：小屏上差这几像素就顶破 1262
+    connect(m_quickChips, &QuickChips::chipTriggered, this, &MainWindow::handleQuickChip);
 
     m_permissionChip = new QLabel(QStringLiteral("普通权限"), right);
     m_permissionChip->setObjectName(QStringLiteral("ChipWarn"));
@@ -384,6 +419,10 @@ void MainWindow::buildMenu()
         QProcess::startDetached(QStringLiteral("explorer.exe"), QStringList{ QDir::toNativeSeparators(folder) });
     });
 
+    m_menu->addSeparator();
+    QAction* personalizeAction = m_menu->addAction(QStringLiteral("个性化…"));
+    connect(personalizeAction, &QAction::triggered, this, &MainWindow::openPersonalizePage);
+
     QAction* aboutAction = m_menu->addAction(QStringLiteral("关于 SudoNative"));
     connect(aboutAction, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, QStringLiteral("关于 SudoNative"),
@@ -399,6 +438,94 @@ void MainWindow::applyAppearance()
     Theme::setDarkMode(AppSettings::darkMode());
     qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(), AppSettings::scalePercent()));
     applyOpacity(AppSettings::opacityPercent());
+}
+
+void MainWindow::applyPersonalization()
+{
+    const PersonalizeConfig config = Personalization::load();
+
+    // 主题色：界面样式表、导航高亮、曲线都读 Theme，所以先定色再刷样式表
+    if (config.accent.isCustom()) {
+        Theme::setAccent(QColor(config.accent.start), QColor(config.accent.end));
+    } else {
+        Theme::setAccent(QColor(), QColor());
+    }
+    // 有背景图时页面底色透明，否则背景被 #F5F7FA 挡得严严实实
+    Theme::setGlassPages(config.backdrop.enabled);
+    Theme::setDarkMode(AppSettings::darkMode());
+    qApp->setStyleSheet(Theme::globalStyleSheet(AppSettings::opacityPercent(),
+                                                AppSettings::scalePercent()));
+
+    m_backdrop->setConfig(config.backdrop);
+    m_mask->setConfig(config.mask);
+    applyQuickChips();
+
+    m_homePage->applyAccentTheme();
+    m_processPage->applyAccentTheme();
+    m_resourcePage->applyAccentTheme();
+
+    layoutLayers();
+    update();
+}
+
+void MainWindow::applyQuickChips()
+{
+    const PersonalizeConfig config = Personalization::load();
+    m_quickChips->setChips(config.quickChips);
+}
+
+void MainWindow::layoutLayers()
+{
+    if (m_backdrop) {
+        QWidget* central = centralWidget();
+        if (central) {
+            m_backdrop->setGeometry(central->rect());
+            m_backdrop->lower();
+        }
+    }
+    if (m_mask) {
+        m_mask->setGeometry(rect());
+        if (m_mask->isVisible())
+            m_mask->raise();
+    }
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    layoutLayers();
+}
+
+void MainWindow::handleQuickChip(const QString& id)
+{
+    if (id == QStringLiteral("personalize")) {
+        openPersonalizePage();
+    } else if (id == QStringLiteral("crosshair")) {
+        startCrosshair();
+    } else if (id == QStringLiteral("shadowdiff")) {
+        m_stack->setCurrentIndex(9);
+        m_navBar->setCurrentIndex(9);
+    } else if (id == QStringLiteral("inspector")) {
+        m_stack->setCurrentIndex(10);
+        m_navBar->setCurrentIndex(10);
+    } else if (id == QStringLiteral("audit")) {
+        const QString folder = QFileInfo(AuditLog::instance().filePath()).absolutePath();
+        QProcess::startDetached(QStringLiteral("explorer.exe"),
+                                QStringList{ QDir::toNativeSeparators(folder) });
+    } else if (id == QStringLiteral("settings")) {
+        openSettings();
+    } else if (id == QStringLiteral("dark")) {
+        AppSettings::setDarkMode(!AppSettings::darkMode());
+        applyAppearance();
+        updateMenuState();
+        updateStatusBar();
+    }
+}
+
+void MainWindow::openPersonalizePage()
+{
+    m_stack->setCurrentIndex(15);
+    m_navBar->setCurrentIndex(15);
 }
 
 void MainWindow::applyOpacity(int percent)

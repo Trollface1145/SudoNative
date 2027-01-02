@@ -34,6 +34,10 @@ class SnTracePage;
 class NmfPage;
 class SystemCheckPage;
 class RulesPage;
+class PersonalizePage;
+class BackdropLayer;
+class DimMask;
+class QuickChips;
 
 class MainWindow : public QMainWindow
 {
@@ -47,6 +51,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     enum class PickerMode { Process, Inspector };
@@ -55,6 +60,12 @@ private:
     void buildNavActions();
     void buildMenu();
     void applyAppearance();
+    // 个性化：主题色 / 背景 / 蒙板 / 顶栏自定义控件 -> 实际界面
+    void applyPersonalization();
+    void applyQuickChips();
+    void layoutLayers();
+    void handleQuickChip(const QString& id);
+    void openPersonalizePage();
     void applyWindowPreset();
     void clampToScreen();
     void showEvent(QShowEvent* event) override;
@@ -106,6 +117,11 @@ private:
     NmfPage* m_nmfPage = nullptr;
     SystemCheckPage* m_systemCheckPage = nullptr;
     RulesPage* m_rulesPage = nullptr;
+    PersonalizePage* m_personalizePage = nullptr;
+
+    BackdropLayer* m_backdrop = nullptr;
+    DimMask* m_mask = nullptr;
+    QuickChips* m_quickChips = nullptr;
 
     CrosshairPicker* m_picker = nullptr;
     PickerMode m_pickerMode = PickerMode::Process;

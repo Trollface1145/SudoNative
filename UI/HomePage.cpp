@@ -295,6 +295,15 @@ QWidget* HomePage::buildOverviewBand()
     return card;
 }
 
+void HomePage::applyAccentTheme()
+{
+    // 存储曲线保持紫色：它跟一级 CPU/内存不能都用一个色，否则一眼分不出哪条是哪条
+    if (m_ovCpuTrend)
+        m_ovCpuTrend->setColor(Theme::accentStart());
+    if (m_ovMemTrend)
+        m_ovMemTrend->setColor(Theme::accentEnd());
+}
+
 void HomePage::refreshOverview()
 {
     const ResourceSample sample = m_metrics.sample();

@@ -11,7 +11,15 @@ namespace Theme {
 void setDarkMode(bool dark);
 bool isDarkMode();
 
-// 品牌色：蓝 -> 青（禁止蓝紫渐变）
+// 自定义主题色：传无效色即恢复品牌蓝青；样式表与曲线颜色都取自这两个值
+void setAccent(const QColor& start, const QColor& end);
+bool hasCustomAccent();
+
+// 页面底色透明：启用自定义背景时打开，让背景图从页面底下透出来（卡片仍是半透明白）
+void setGlassPages(bool glass);
+bool glassPages();
+
+// 品牌色：蓝 -> 青（禁止蓝紫渐变）；设置过主题色时返回用户的颜色
 QColor accentStart();      // #2563EB
 QColor accentEnd();        // #06B6D4
 QColor background();       // #F5F7FA

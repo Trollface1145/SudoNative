@@ -24,6 +24,8 @@ public:
     void refreshPrivilege(const PrivilegeStatus& status, bool readOnlyMode);
     void refreshSystemInfo();
     void refreshQuickStatus(const SystemSample& system, int processCount, int intervalMs, bool paused);
+    // 主题色变更后重给首页迷你曲线着色
+    void applyAccentTheme();
 
 signals:
     void elevateRequested();

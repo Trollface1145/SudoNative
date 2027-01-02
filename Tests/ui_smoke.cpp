@@ -4,6 +4,11 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QImage>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QToolButton>
 
 #include <algorithm>
 #include <QFile>
@@ -24,9 +29,11 @@
 #include <functional>
 #include <windows.h>
 
+#include "Core/Personalization.h"
 #include "Core/ProcessSampler.h"
 #include "Core/Settings.h"
 #include "Core/Types.h"
+#include "UI/BackdropLayer.h"
 #include "UI/HexEditView.h"
 #include "UI/ChartWidget.h"
 #include "UI/MainWindow.h"
@@ -34,6 +41,8 @@
 #include "UI/MemoryEditorDialog.h"
 #include "UI/InspectorPage.h"
 #include "UI/NmfPage.h"
+#include "UI/PersonalizePage.h"
+#include "UI/QuickChips.h"
 #include "UI/SystemCheckPage.h"
 #include "UI/RulesPage.h"
 #include "UI/ProcessPage.h"
@@ -114,7 +123,8 @@ int main(int argc, char** argv)
                    .arg(window.width());
         out << QStringLiteral("导航覆盖页面：%1 个（%2）\n")
                    .arg(mapped.size())
-                   .arg(coversAll ? QStringLiteral("0..14 全覆盖 OK") : QStringLiteral("有缺页 FAIL"));
+                   .arg(coversAll ? QStringLiteral("0..%1 全覆盖 OK").arg(stack->count() - 1)
+                                  : QStringLiteral("有缺页 FAIL"));
         if (navRight > window.width() || clipped > 0 || navTitles.size() != navBar->topLevelCount()
             || !coversAll) {
             out << "FAIL 一级导航溢出 / 字被裁 / 有页面没入口\n";
@@ -779,6 +789,152 @@ int main(int argc, char** argv)
                 QDir().mkpath(outputDir);
                 liveShot.save(QDir(outputDir).filePath(QStringLiteral("page_trace_live.png")));
             }
+        }
+    }
+
+    // 个性化：背景层 / 主题色 / 自定义控件 / 窗口蒙板
+    {
+        const Sn::PersonalizeConfig backup = Sn::Personalization::load();
+
+        auto* page = window.findChild<Sn::PersonalizePage*>();
+        auto* backdrop = window.findChild<Sn::BackdropLayer*>();
+        auto* mask = window.findChild<Sn::DimMask*>();
+        auto* chips = window.findChild<Sn::QuickChips*>();
+        const bool partsOk = page && backdrop && mask && chips;
+        out << QStringLiteral("个性化控件：页面=%1 背景层=%2 蒙板=%3 快捷控件=%4\n")
+                   .arg(page ? QStringLiteral("有") : QStringLiteral("缺"))
+                   .arg(backdrop ? QStringLiteral("有") : QStringLiteral("缺"))
+                   .arg(mask ? QStringLiteral("有") : QStringLiteral("缺"))
+                   .arg(chips ? QStringLiteral("有") : QStringLiteral("缺"));
+        if (!partsOk)
+            ++failures;
+
+        if (partsOk) {
+            // 蒙板/背景层必须吃不到鼠标，否则整窗点不动
+            const bool passThrough = backdrop->testAttribute(Qt::WA_TransparentForMouseEvents)
+                                     && mask->testAttribute(Qt::WA_TransparentForMouseEvents);
+            out << QStringLiteral("分层穿透：背景层与蒙板都不吃鼠标 %1\n")
+                       .arg(passThrough ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!passThrough)
+                ++failures;
+
+            // 底图默认用合成网格；给了 SN_SMOKE_WALLPAPER 就换成真壁纸，方便人工看观感
+            const QString imagePath = QDir(outputDir.isEmpty() ? QDir::tempPath() : outputDir)
+                                          .filePath(QStringLiteral("personalize_test_wall.png"));
+            const QString wallpaper = qEnvironmentVariable("SN_SMOKE_WALLPAPER");
+            QImage wall(640, 360, QImage::Format_ARGB32_Premultiplied);
+            {
+                QPainter painter(&wall);
+                QLinearGradient gradient(0, 0, 640, 360);
+                gradient.setColorAt(0.0, QColor(0x0B, 0x3B, 0x6B));
+                gradient.setColorAt(0.55, QColor(0x11, 0x6B, 0x8A));
+                gradient.setColorAt(1.0, QColor(0x0F, 0x2B, 0x45));
+                painter.fillRect(wall.rect(), gradient);
+                painter.setPen(QPen(QColor(255, 255, 255, 40), 1));
+                for (int x = 0; x < 640; x += 48)
+                    painter.drawLine(x, 0, x, 360);
+                for (int y = 0; y < 360; y += 48)
+                    painter.drawLine(0, y, 640, y);
+            }
+            if (!wallpaper.isEmpty() && QFileInfo::exists(wallpaper)) {
+                const QImage picked = Sn::BackdropLayer::loadSource(wallpaper);
+                if (!picked.isNull())
+                    wall = picked;
+            }
+            wall.save(imagePath);
+
+            page->setBackdropImage(imagePath, true);
+            app.processEvents();
+            window.grab();
+            app.processEvents();
+
+            const bool backdropOn = backdrop->config().enabled && backdrop->isVisible()
+                                    && backdrop->width() > 100 && backdrop->height() > 100;
+            const bool glassRule = qApp->styleSheet().contains(QStringLiteral("QWidget#WindowRoot"))
+                                   && qApp->styleSheet().contains(QStringLiteral("transparent"));
+            out << QStringLiteral("背景：启用后可见 %1（%2x%3）· 页面底色透明规则 %4\n")
+                       .arg(backdropOn ? QStringLiteral("OK") : QStringLiteral("FAIL"))
+                       .arg(backdrop->width())
+                       .arg(backdrop->height())
+                       .arg(glassRule ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!backdropOn || !glassRule)
+                ++failures;
+
+            // 模糊要真的模糊：同一底图 blur 0 与 blur 12 的合成结果必须不同
+            const Sn::BackdropConfig sharp = backdrop->config();
+            Sn::BackdropConfig soft = sharp;
+            soft.blur = 12;
+            const QImage source = Sn::BackdropLayer::loadSource(imagePath);
+            const QImage sharpImage = Sn::BackdropLayer::compose(sharp, QSize(320, 180), source);
+            const QImage softImage = Sn::BackdropLayer::compose(soft, QSize(320, 180), source);
+            const bool blurDiffers = !sharpImage.isNull() && !softImage.isNull()
+                                     && sharpImage != softImage;
+            out << QStringLiteral("背景模糊：blur 12 与 blur 0 结果不同 %1\n")
+                       .arg(blurDiffers ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!blurDiffers)
+                ++failures;
+
+            // 主题色：样式表与 Theme 取值都要跟着换
+            page->applyAccentHex(QStringLiteral("#E11D48"));
+            app.processEvents();
+            window.grab();
+            const bool accentOk = Sn::Theme::accentStart() == QColor(0xE1, 0x1D, 0x48)
+                                  && qApp->styleSheet().contains(QStringLiteral("#E11D48"));
+            out << QStringLiteral("主题色：切到 #E11D48 后 Theme=%1 样式表命中=%2 %3\n")
+                       .arg(Sn::Theme::accentStart().name())
+                       .arg(qApp->styleSheet().contains(QStringLiteral("#E11D48"))
+                                ? QStringLiteral("是")
+                                : QStringLiteral("否"))
+                       .arg(accentOk ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!accentOk)
+                ++failures;
+
+            if (!outputDir.isEmpty())
+                window.grab().save(QDir(outputDir).filePath(QStringLiteral("personalize_applied.png")));
+
+            // 自定义控件：勾选的两个要真的出现在顶栏
+            page->setActiveChips({ QStringLiteral("personalize"), QStringLiteral("audit") });
+            app.processEvents();
+            window.grab();
+            int chipButtons = 0;
+            for (QToolButton* button : chips->findChildren<QToolButton*>()) {
+                if (button->isVisible() && button->property("quick").toBool())
+                    ++chipButtons;
+            }
+            const bool chipsOk = chips->chips() == QStringList({ QStringLiteral("personalize"),
+                                                                QStringLiteral("audit") })
+                                 && chipButtons == 2;
+            out << QStringLiteral("自定义控件：配置=%1 顶栏可见按钮=%2 %3\n")
+                       .arg(chips->chips().join(QLatin1Char('/')))
+                       .arg(chipButtons)
+                       .arg(chipsOk ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!chipsOk)
+                ++failures;
+
+            // 窗口蒙板：可见、覆盖整窗、且不挡点击（childAt 会跳过鼠标穿透的控件）
+            page->setMaskStrength(25, true);
+            app.processEvents();
+            window.grab();
+            const bool maskVisible = mask->isVisible() && mask->size() == window.size();
+            const bool clickThrough = window.childAt(window.rect().center()) != mask;
+            out << QStringLiteral("窗口蒙板：可见+整窗 %1 · 点击穿透 %2\n")
+                       .arg(maskVisible ? QStringLiteral("OK") : QStringLiteral("FAIL"))
+                       .arg(clickThrough ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!maskVisible || !clickThrough)
+                ++failures;
+
+            if (!outputDir.isEmpty())
+                window.grab().save(QDir(outputDir).filePath(QStringLiteral("personalize_masked.png")));
+
+            // 收尾：恢复用户原有外观，别让测试把用户界面改了
+            page->resetAll();
+            Sn::Personalization::save(backup);
+            app.processEvents();
+            const bool cleaned = !backdrop->config().enabled && Sn::Theme::accentStart() == QColor(0x25, 0x63, 0xEB);
+            out << QStringLiteral("个性化收尾：恢复默认外观 %1\n")
+                       .arg(cleaned ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (!cleaned)
+                ++failures;
         }
     }
 

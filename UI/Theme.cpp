@@ -7,13 +7,41 @@ namespace Theme {
 
 namespace {
 bool s_dark = false;
+bool s_glass = false;
+QColor s_accentStart;
+QColor s_accentEnd;
+
+QColor blend(const QColor& a, const QColor& b, qreal ratio)
+{
+    return QColor(qRound(a.red() * ratio + b.red() * (1.0 - ratio)),
+                  qRound(a.green() * ratio + b.green() * (1.0 - ratio)),
+                  qRound(a.blue() * ratio + b.blue() * (1.0 - ratio)));
+}
+
+QString rgbaText(const QColor& color)
+{
+    return QStringLiteral("rgba(%1, %2, %3,").arg(color.red()).arg(color.green()).arg(color.blue());
+}
 }  // namespace
 
 void setDarkMode(bool dark) { s_dark = dark; }
 bool isDarkMode() { return s_dark; }
 
-QColor accentStart() { return QColor(0x25, 0x63, 0xEB); }
-QColor accentEnd() { return QColor(0x06, 0xB6, 0xD4); }
+void setAccent(const QColor& start, const QColor& end)
+{
+    s_accentStart = start.isValid() ? start : QColor();
+    s_accentEnd = end.isValid() ? end : QColor();
+    if (s_accentStart.isValid() && !s_accentEnd.isValid())
+        s_accentEnd = s_accentStart;
+}
+
+bool hasCustomAccent() { return s_accentStart.isValid(); }
+
+void setGlassPages(bool glass) { s_glass = glass; }
+bool glassPages() { return s_glass; }
+
+QColor accentStart() { return s_accentStart.isValid() ? s_accentStart : QColor(0x25, 0x63, 0xEB); }
+QColor accentEnd() { return s_accentEnd.isValid() ? s_accentEnd : QColor(0x06, 0xB6, 0xD4); }
 QColor background() { return s_dark ? QColor(0x0B, 0x11, 0x20) : QColor(0xF5, 0xF7, 0xFA); }
 QColor surface() { return s_dark ? QColor(20, 30, 48, 224) : QColor(255, 255, 255, 224); }
 QColor surfaceDense() { return s_dark ? QColor(23, 34, 54, 235) : QColor(255, 255, 255, 235); }
@@ -27,7 +55,8 @@ QColor success() { return QColor(0x05, 0x96, 0x69); }
 
 QString accentGradientStyle()
 {
-    return QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #06B6D4)");
+    return QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %1, stop:1 %2)")
+        .arg(accentStart().name(QColor::HexRgb), accentEnd().name(QColor::HexRgb));
 }
 
 QFont applicationFont()
@@ -571,6 +600,41 @@ QToolTip {
     padding: 5px 8px;
     border-radius: 6px;
 }
+
+QToolButton[quick="true"] {
+    background-color: transparent;
+    border: 1px solid rgba(37, 99, 235, 22%);
+    border-radius: 11px;
+    padding: 2px 9px;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QToolButton[quick="true"]:hover {
+    color: #2563EB;
+    border-color: rgba(37, 99, 235, 55%);
+}
+
+QPushButton[swatch="true"] {
+    border: 1px solid #D8E1EE;
+    border-radius: 8px;
+    padding: 0px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+}
+
+QPushButton[swatch="true"][picked="true"] {
+    border: 2px solid #0F172A;
+}
+
+QListWidget#ChipList {
+    background-color: rgba(255, 255, 255, 92%);
+    border: 1px solid #D8E1EE;
+    border-radius: 8px;
+}
 )");
 
     sheet.replace(QStringLiteral("@@BTN@@"), QString::number(buttonAlpha));
@@ -646,6 +710,55 @@ QTableView::item:selected:focus, QTableWidget::item:selected:focus {
     color: #FFFFFF;
 }
 )");
+    }
+
+    // 自定义主题色：整份样式表里的品牌蓝青按字符串换掉，避免维护第二份 QSS。
+    // 放在暗色替换之后，暗色里那几条强调色选中行也跟着换成主题色的深色版。
+    if (s_accentStart.isValid()) {
+        const QColor start = accentStart();
+        const QColor end = accentEnd();
+        const QColor startDeep = start.darker(118);
+        const QColor endDeep = end.darker(118);
+        const QColor startDark = blend(start, QColor(0x0B, 0x11, 0x20), 0.62);
+        const QColor startDarkAlt = blend(start, QColor(0x0B, 0x11, 0x20), 0.48);
+        const QColor startDarkFocus = blend(start, QColor(0x0B, 0x11, 0x20), 0.78);
+
+        struct AccentSwap
+        {
+            const char* from;
+            QString to;
+        };
+        const AccentSwap accentSwaps[] = {
+            // name() 给的是小写，样式表里的常量是 #RRGGBB 大写：统一转大写再替换，别两边对不上
+            { "#2563EB", start.name(QColor::HexRgb).toUpper() },
+            { "#06B6D4", end.name(QColor::HexRgb).toUpper() },
+            { "#1D4ED8", startDeep.name(QColor::HexRgb).toUpper() },
+            { "#0891B2", endDeep.name(QColor::HexRgb).toUpper() },
+            { "rgba(37, 99, 235,", rgbaText(start) },
+            { "#2F4C86", startDark.name(QColor::HexRgb) },
+            { "#28406F", startDarkAlt.name(QColor::HexRgb) },
+            { "#365AA0", startDarkFocus.name(QColor::HexRgb) },
+        };
+        for (const AccentSwap& swap : accentSwaps)
+            sheet.replace(QLatin1String(swap.from), swap.to);
+    }
+
+    // 自定义背景：页面底色透明，让背景图透出来（卡片/表格仍是半透明白，字不会发花）
+    if (s_glass) {
+        // 顶栏与状态栏在背景图上必须更实一些：62% 的白底压不住深色壁纸，灰色字会糊
+        const QString barFill = s_dark ? QStringLiteral("rgba(19, 28, 46, 92%)")
+                                       : QStringLiteral("rgba(255, 255, 255, 92%)");
+        sheet += QStringLiteral(R"(
+QWidget#WindowRoot {
+    background-color: transparent;
+}
+
+QStackedWidget#PageStack QWidget#PageRoot {
+    background-color: transparent;
+}
+)");
+        sheet += QStringLiteral("\nQWidget#TopBar { background-color: %1; }\nQStatusBar { background-color: %1; }\n")
+                     .arg(barFill);
     }
     return sheet;
 }

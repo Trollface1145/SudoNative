@@ -34,6 +34,8 @@ public:
     void setPrivilege(const PrivilegeStatus& status);
     void setPolicy(const ActionPolicy& policy);
     void applyInterval(int intervalMs);
+    // 主题色变更后重新给曲线着色（曲线颜色在创建时就定死了，不刷新会一直是老颜色）
+    void applyAccentTheme();
     void setPausedUi(bool paused);
     bool isPaused() const;
 

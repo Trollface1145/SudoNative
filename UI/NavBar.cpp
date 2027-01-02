@@ -27,7 +27,9 @@ NavBar::NavBar(QWidget* parent)
     titleBlock->setSpacing(1);
     auto* title = new QLabel(QStringLiteral("SudoNative"), topRow);
     title->setObjectName(QStringLiteral("AppTitle"));
-    auto* subtitle = new QLabel(QStringLiteral("Sn v0.3.1-Assessment · 系统调试与诊断"), topRow);
+    // 副标题只留一句话：完整版本串太长，会把整条顶栏的 sizeHint 顶过小屏可用宽度
+    auto* subtitle = new QLabel(QStringLiteral("系统调试与诊断"), topRow);
+    subtitle->setToolTip(QStringLiteral(SN_VERSION_STRING));
     subtitle->setObjectName(QStringLiteral("AppSubtitle"));
     titleBlock->addWidget(title);
     titleBlock->addWidget(subtitle);
