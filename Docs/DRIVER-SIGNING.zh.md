@@ -55,6 +55,20 @@ x64 Windows 内核对"完全没有签名"的驱动一律拒绝——`StartServic
 `Install-Driver.ps1`、`Uninstall-Driver.ps1`、`README.txt`、`package-manifest.txt`（哈希、证书指纹、
 生成时间）。`deploy\` 与 `.certs\` 都在 .gitignore 里。
 
+要把"现成的已签名驱动"直接发给别人（或传成 Release 附件）：
+
+```powershell
+# 打 zip + 生成 SHA256SUMS + 解压自检，全部在 deploy\ 下完成
+.\Tools\Publish-DriverPackage.ps1
+
+# 同上，顺带把附件直传 GitHub Release（需要 repo 权限的 PAT）
+.\Tools\Publish-DriverPackage.ps1 -Upload -Token $env:GITHUB_TOKEN
+```
+
+脚本会先重跑打包（未签名的驱动照样过不去），写出 `deploy\SudoNativeCore-<版本>-testsigned-x64.zip`
+和同名 `.sha256`，解压后逐个核对包内哈希，全部一致才上传。标签还没有 Release 时加 `-CreateRelease`
+会先建一个草稿 Release。
+
 ### 3. 安装（目标机，管理员 PowerShell）
 
 ```powershell

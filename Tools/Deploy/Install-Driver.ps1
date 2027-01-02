@@ -81,11 +81,17 @@ function Test-Admin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# 系统工具用绝对路径：PATH 被裁剪（缺少 System32）时裸 bcdedit / sc 会找不到
+$script:BcdExe = Join-Path $env:SystemRoot 'System32\bcdedit.exe'
+if (-not (Test-Path -LiteralPath $script:BcdExe)) { $script:BcdExe = 'bcdedit' }
+$script:ScExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+if (-not (Test-Path -LiteralPath $script:ScExe)) { $script:ScExe = 'sc.exe' }
+
 function Get-TestSigningState {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $line = & bcdedit /enum "{current}" 2>$null | Select-String -Pattern 'testsigning'
+        $line = & $script:BcdExe /enum "{current}" 2>$null | Select-String -Pattern 'testsigning'
         if (-not $line) { return $null }
         return [bool]($line.ToString() -match 'Yes')
     }
@@ -156,7 +162,7 @@ function Invoke-Sc {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = & sc.exe @Arguments 2>&1
+        $output = & $script:ScExe @Arguments 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = ($output -join "`n") }
     }
     catch {
@@ -298,7 +304,7 @@ else {
         if (-not $isAdmin) { Write-Bad '开启测试签名需要管理员'; exit 5 }
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { & bcdedit /set testsigning on | Out-Null; $bcdExit = $LASTEXITCODE }
+        try { & $script:BcdExe /set testsigning on | Out-Null; $bcdExit = $LASTEXITCODE }
         catch { $bcdExit = -1 }
         finally { $ErrorActionPreference = $previous }
         if ($bcdExit -ne 0) {

@@ -63,6 +63,21 @@ Refuses to package an unsigned driver, then writes `deploy\driver\` containing t
 `README.txt` and `package-manifest.txt` (hashes, certificate thumbprint, build time).
 `deploy\` and `.certs\` are both gitignored.
 
+To hand somebody a ready-to-use archive (or upload it as a Release asset):
+
+```powershell
+# zip + SHA256SUMS + unpack-and-verify, all under deploy\
+.\Tools\Publish-DriverPackage.ps1
+
+# same, then push the asset to a GitHub Release (needs a PAT with repo scope)
+.\Tools\Publish-DriverPackage.ps1 -Upload -Token $env:GITHUB_TOKEN
+```
+
+The script re-runs the packaging step (so an unsigned driver still cannot slip through), writes
+`deploy\SudoNativeCore-<version>-testsigned-x64.zip` plus `.sha256`, extracts the archive and
+re-checks every hash inside it, and only then uploads. `-CreateRelease` creates a draft Release
+when the tag has none yet.
+
 ### 3. Install (target machine, admin PowerShell)
 
 ```powershell

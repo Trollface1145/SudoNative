@@ -413,11 +413,18 @@ if ((Test-Path -LiteralPath $builtSys) -and (Test-Path -LiteralPath (Split-Path 
 
 # 测试签名模式状态
 $bcdLine = $null
-try { $bcdLine = & bcdedit /enum "{current}" 2>$null | Select-String -Pattern 'testsigning' } catch { $bcdLine = $null }
-$testSigningOn = [bool]($bcdLine -and ($bcdLine.ToString() -match 'Yes'))
+# 用绝对路径：PATH 被裁剪（缺少 System32）时裸 bcdedit 会找不到，从而误报"未开启"
+$bcdExe = Join-Path $env:SystemRoot 'System32\bcdedit.exe'
+if (-not (Test-Path -LiteralPath $bcdExe)) { $bcdExe = 'bcdedit' }
+try { $bcdLine = & $bcdExe /enum "{current}" 2>$null | Select-String -Pattern 'testsigning' } catch { $bcdLine = $null }
+$testSigningKnown = $null -ne $bcdLine
+$testSigningOn = [bool]($testSigningKnown -and ($bcdLine.ToString() -match 'Yes'))
 Write-Host ''
 if ($testSigningOn) {
     Write-Ok '本机已开启 testsigning'
+}
+elseif (-not $testSigningKnown) {
+    Write-Warn2 '读不到 bcdedit 状态（可能不是管理员）：无法确认 testsigning 是否开启'
 }
 else {
     Write-Warn2 '本机未开启 testsigning：Load 时仍会报 577'
@@ -427,7 +434,7 @@ if ($EnableTestSigning) {
     if (-not (Test-Admin)) { throw '开启测试签名需要管理员 PowerShell。' }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { & bcdedit /set testsigning on | Out-Null; $bcdExit = $LASTEXITCODE }
+    try { & $bcdExe /set testsigning on | Out-Null; $bcdExit = $LASTEXITCODE }
     catch { $bcdExit = -1 }
     finally { $ErrorActionPreference = $previous }
     if ($bcdExit -ne 0) { throw ('bcdedit 失败，退出码 ' + $bcdExit + '（Secure Boot 开启时会拒绝修改）') }
