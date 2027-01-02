@@ -222,6 +222,8 @@ ARP 缓存（`GetIpNetTable2`，IPv4 + IPv6）、DNS 客户端缓存（`Get-DnsC
 - 冒烟：`SnSmoke.exe`（核心逻辑）与 `SnUiSmoke.exe -o build\ui_real -light`（15 个页面逐页渲染，
   并真跑一次故障闭环 / 系统体检 / 规则评估后截图）。
 - 详细步骤见 [Docs/BUILD.zh.md](Docs/BUILD.zh.md)，验收项见 [Docs/ACCEPTANCE.zh.md](Docs/ACCEPTANCE.zh.md)。
+- 内核驱动签名与部署（测试签名，三条命令：签名 → 打包 → 安装）：
+  [Docs/DRIVER-SIGNING.zh.md](Docs/DRIVER-SIGNING.zh.md)。
 
 ## 目录
 

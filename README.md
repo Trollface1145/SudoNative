@@ -283,6 +283,8 @@ and changing the Windows display mode.
 - Smoke tests: `SnSmoke.exe` (core logic) and `SnUiSmoke.exe -o build\ui_real -light`
   (renders all 15 pages, runs one fault / one system check / one rule evaluation and saves screenshots).
 - Details in [BUILD.md](Docs/BUILD.md); acceptance list in [ACCEPTANCE.md](Docs/ACCEPTANCE.md).
+- Kernel driver signing & deployment (test signing, three commands: sign → package → install):
+  [DRIVER-SIGNING.md](Docs/DRIVER-SIGNING.md).
 
 ## Layout
 

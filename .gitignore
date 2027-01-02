@@ -14,8 +14,12 @@ out/
 *.users
 CMakeUserPresets.json
 
-# 本地 Qt 运行库部署目录
-deploy/
+# 本地 Qt 运行库部署目录（仓库根下的 deploy/ 才是它；必须锚定根目录，
+# 否则 Tools/Deploy/ 这类子目录也会被一并忽略，脚本就永远进不了 Git）
+/deploy/
+
+# 测试签名私钥（.pfx 绝不入库；.cer 公钥随部署包分发）
+.certs/
 
 # 审计日志、崩溃转储
 audit/
