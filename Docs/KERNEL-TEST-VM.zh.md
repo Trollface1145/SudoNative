@@ -36,7 +36,10 @@ Set-VMFirmware -VMName SnTest -FirstBootDevice (Get-VMDvdDrive -VMName SnTest)
 Start-VM -Name SnTest
 ```
 
-动态内存务必关掉：跑到一半突然少内存，看起来就像驱动出 bug。用 Gen1 虚拟机也行，那样连安全启动这一步都省了。
+动态内存务必关掉：跑到一半突然少内存，看起来就像驱动出 bug。
+
+图形向导里驱动测试选**第一代**更省事：BIOS 固件、没有安全启动，testsigning 直接生效。选第二代就必须在首次启动前执行
+Set-VMFirmware -VMName SnTest -EnableSecureBoot Off，否则客户机会忽略 testsigning。
 
 ## 3. 准备客户机
 

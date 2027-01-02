@@ -38,7 +38,10 @@ Start-VM -Name SnTest
 ```
 
 Keep dynamic memory off: a driver test that suddenly loses RAM looks like a driver bug.
-A Gen1 VM works too and skips the Secure Boot step entirely.
+
+In the GUI wizard, **Generation 1** is the cheaper choice for a driver test: BIOS firmware, no Secure Boot, so
+testsigning just works. If you pick Generation 2, run Set-VMFirmware -VMName SnTest -EnableSecureBoot Off before
+the first boot, otherwise the guest ignores testsigning.
 
 ## 3. Prepare the guest
 
