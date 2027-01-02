@@ -1,6 +1,23 @@
-# 构建说明（SudoNative v0.3.2-Assessment）
+# 构建说明（SudoNative V0.3.8-Assessment）
 
 > English (default): [BUILD.md](BUILD.md)
+
+## 版本标识
+
+产物只认一个由 CMake 生成的串，别处不要手写版本：
+
+`V<主.次.修订> Build<序号>-<YYMMDD>-Assessment[_Portable]`，例如 `V0.3.8 Build22-270102-Assessment`
+
+| 组成 | 来源 | 覆盖方式 |
+| --- | --- | --- |
+| `主.次.修订` | `CMakeLists.txt` 的 `project(... VERSION ...)` | 改文件 |
+| `Build<序号>` | 配置时 `git rev-list --count HEAD` | `-DSN_BUILD_NUMBER=NNN` |
+| `YYMMDD` | 配置当天日期 | `-DSN_BUILD_DATE=YYMMDD` |
+| `_Portable` | 仅在 `-DSN_PORTABLE=ON` 时出现（不随包附带 Qt / VC 运行库） | 该选项 |
+
+CMake 把它写进 `build/gen/version.rc`（PE 的 `FileVersion` / `ProductVersion`），并通过
+`SN_VERSION_STRING` 编译宏给启动页、"关于"、审计日志头使用。`Tools\Make-AppBundle.ps1` 的包名直接取
+PE 里的串，`-Portable` 打的就是无运行库版本。
 
 ## 环境要求
 

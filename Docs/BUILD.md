@@ -1,4 +1,4 @@
-# Build guide (SudoNative v0.3.2-Assessment)
+# Build guide (SudoNative V0.3.8-Assessment)
 
 > 中文: [BUILD.zh.md](BUILD.zh.md)
 

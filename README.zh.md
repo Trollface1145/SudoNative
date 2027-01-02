@@ -5,7 +5,16 @@
 SudoNative 是用 C++17 / Win32 / Qt 6 写的 Windows 原生 ARK（Anti-Rootkit）工具箱：
 观察系统（进程、线程、句柄、内存、驱动、网络、注册表、窗口），并在**显式确认**之后做真实处置。
 
-**当前版本：`0.3.2-Assessment`**（Copyright © 2026-2027 Creative Gears）
+**当前版本：`V0.3.8 Build22-270102-Assessment`**（Copyright © 2026-2027 Creative Gears）
+
+版本标识口径（唯一来源，由 CMake 生成，别处不要手写）：
+
+`V<主.次.修订> Build<序号>-<YYMMDD>-Assessment[_Portable]`
+
+- `Build<序号>` 默认取配置时的 git 提交数（可 `-DSN_BUILD_NUMBER=` 覆盖）。
+- `<YYMMDD>` 是配置当天日期（可 `-DSN_BUILD_DATE=` 覆盖）。
+- 只有**不带环境库**的构建才加 `_Portable` 后缀（exe 旁边不放 Qt / VC 运行库），用 `-DSN_PORTABLE=ON` 配置。
+- 同一个串会出现在启动页、"关于"、审计日志头、PE 的 `ProductVersion` 里，看到哪一串就知道是哪个构建。
 
 > 仅用于学术交流、系统诊断、经授权的软件调试；禁止反作弊绕过、未授权注入、外挂开发。
 > 详见 [Docs/WARNING.zh.md](Docs/WARNING.zh.md) 与 [Docs/LEGAL.zh.md](Docs/LEGAL.zh.md)。

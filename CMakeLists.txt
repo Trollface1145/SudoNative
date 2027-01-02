@@ -1,9 +1,59 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(SudoNative VERSION 0.3.2 LANGUAGES C CXX)
+project(SudoNative VERSION 0.3.8 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
-# SudoNative (Sn) v0.3.2-Assessment
+# 版本标识（唯一口径，别处不要再手写）
+#   V<主.次.修订> Build<构建序号>-<构建日期 YYMMDD>-Assessment[_Portable]
+# 例：V0.3.8 Build214-270102-Assessment
+#     V0.3.8 Build214-270102-Assessment_Portable   （_Portable = 不带环境库的版本）
+# 构建序号默认取 git 提交数；构建日期默认取配置当天；两者都可用 -D 覆盖。
+# ---------------------------------------------------------------------------
+option(SN_PORTABLE "构建为无环境库的便携版（不随包附带 Qt / VC 运行库）" OFF)
+set(SN_BUILD_DATE "" CACHE STRING "构建日期覆盖，格式 YYMMDD")
+set(SN_BUILD_NUMBER "" CACHE STRING "构建序号覆盖（默认取 git 提交数）")
+
+if(NOT SN_BUILD_DATE)
+    string(TIMESTAMP SN_BUILD_DATE "%y%m%d")
+endif()
+
+if(NOT SN_BUILD_NUMBER)
+    find_program(SN_GIT_EXECUTABLE NAMES git
+        HINTS
+            "$ENV{SN_GIT}"
+            "$ENV{ProgramFiles}/Git/cmd"
+            "$ENV{ProgramW6432}/Git/cmd"
+            "C:/Program Files/Git/cmd"
+            "C:/Program Files (x86)/Git/cmd")
+    set(SN_BUILD_NUMBER 0)
+    if(SN_GIT_EXECUTABLE)
+        execute_process(
+            COMMAND "${SN_GIT_EXECUTABLE}" rev-list --count HEAD
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE SN_BUILD_NUMBER
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE SN_GIT_RESULT)
+        if(NOT SN_GIT_RESULT EQUAL 0 OR NOT SN_BUILD_NUMBER MATCHES "^[0-9]+$")
+            message(WARNING "取不到 git 提交数，构建序号回退为 0（可用 -DSN_BUILD_NUMBER= 指定）")
+            set(SN_BUILD_NUMBER 0)
+        endif()
+    endif()
+endif()
+
+set(SN_VERSION_DISPLAY "V${PROJECT_VERSION} Build${SN_BUILD_NUMBER}-${SN_BUILD_DATE}-Assessment")
+if(SN_PORTABLE)
+    string(APPEND SN_VERSION_DISPLAY "_Portable")
+endif()
+message(STATUS "SudoNative 版本标识：${SN_VERSION_DISPLAY}")
+
+# PE 版本资源（FILEVERSION / ProductVersion）跟运行时显示保持同一串
+set(SN_FILEVER_COMMAS "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
+set(SN_FILEVER_DOTTED "${PROJECT_VERSION}.0")
+configure_file(res/version.rc.in "${CMAKE_BINARY_DIR}/gen/version.rc" @ONLY)
+
+# ---------------------------------------------------------------------------
+# SudoNative (Sn) v${PROJECT_VERSION}-Assessment
 # Windows 原生调试/诊断工具箱 —— V2：分阶段放开危险能力 + 详细资源视图
 # 构建要求：MSVC Build Tools 2022 x64 + Qt 6 Widgets (msvc2022_64, 动态链接)
 # 可选：Windows Driver Kit（仅用于构建 Driver/SudoNativeCore 内核组件）
@@ -180,6 +230,7 @@ add_executable(SudoNative WIN32
     ${SN_UI_SOURCES}
     res/app.rc
     res/app.qrc
+    ${CMAKE_BINARY_DIR}/gen/version.rc
 )
 
 target_include_directories(SudoNative PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -192,7 +243,7 @@ target_compile_definitions(SudoNative PRIVATE
     WINVER=0x0A00
     _WIN32_WINNT=0x0A00
     NTDDI_VERSION=0x0A000000
-    SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+    SN_VERSION_STRING="${SN_VERSION_DISPLAY}"
 )
 
 target_link_libraries(SudoNative PRIVATE
@@ -295,7 +346,7 @@ if(SN_BUILD_TESTS)
         WINVER=0x0A00
         _WIN32_WINNT=0x0A00
         NTDDI_VERSION=0x0A000000
-        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+        SN_VERSION_STRING="${SN_VERSION_DISPLAY}"
     )
     target_link_libraries(SnSmoke PRIVATE
         Qt6::Core
@@ -336,7 +387,7 @@ if(SN_BUILD_TESTS)
         WINVER=0x0A00
         _WIN32_WINNT=0x0A00
         NTDDI_VERSION=0x0A000000
-        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+        SN_VERSION_STRING="${SN_VERSION_DISPLAY}"
     )
     target_link_libraries(SnGroupTest PRIVATE Qt6::Gui Qt6::Core wintrust crypt32 version)
     if(MSVC)
@@ -361,7 +412,7 @@ if(SN_BUILD_TESTS)
         WINVER=0x0A00
         _WIN32_WINNT=0x0A00
         NTDDI_VERSION=0x0A000000
-        SN_VERSION_STRING="${PROJECT_VERSION}-Assessment"
+        SN_VERSION_STRING="${SN_VERSION_DISPLAY}"
     )
     target_link_libraries(SnUiSmoke PRIVATE
         Qt6::Widgets

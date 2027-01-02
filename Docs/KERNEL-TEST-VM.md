@@ -55,7 +55,7 @@ bcdedit /set testsigning on
 Build a self-contained app folder on the host and copy that in — copying only `SudoNative.exe` fails with `MSVCP140.dll` / `Qt6Core.dll` missing, because neither the Qt runtime nor the VC runtime is installed in the guest:
 
 ```powershell
-.\Tools\Make-AppBundle.ps1      # deploy\SudoNative-<ver>-win64-test.zip, Qt + VC runtime + driver inside
+.\Tools\Make-AppBundle.ps1      # deploy\SudoNative-V<ver>-Build<n>-<yymmdd>-Assessment-win64.zip, Qt + VC runtime + driver inside
 ```
 
 Then copy the app and the driver package in (shared folder, ISO, or `Copy-VMFile`):

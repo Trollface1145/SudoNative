@@ -221,6 +221,7 @@ int main(int argc, char** argv)
         check(opened && content.contains(QStringLiteral("smoke-test")) && content.contains(QStringLiteral("pid=4321")),
               QStringLiteral("审计日志：写入并回读"));
         check(!content.contains(QStringLiteral("password")), QStringLiteral("审计日志：不含敏感字段"));
+        check(content.contains(QStringLiteral("# SudoNative V")), QStringLiteral("审计日志：新建文件写版本头"));
     } else {
         check(false, QStringLiteral("审计日志：临时目录"));
     }

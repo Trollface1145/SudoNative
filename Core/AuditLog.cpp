@@ -72,6 +72,16 @@ void AuditLog::record(const QString& action,
     if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
         return;
 
+    QTextStream stream(&file);
+    stream.setEncoding(QStringConverter::Utf8);
+
+    // 每次新建审计文件时先落一行版本头：事后能对上"这份日志是哪个构建、哪次会话产出的"
+    if (file.size() == 0) {
+        stream << QStringLiteral("# SudoNative %1 | opened %2\n")
+                      .arg(QStringLiteral(SN_VERSION_STRING),
+                           QDateTime::currentDateTime().toString(Qt::ISODate));
+    }
+
     const QString stamp = QDateTime::currentDateTime().toString(Qt::ISODate);
     QString line = QStringLiteral("%1 | %2 | pid=%3 | path=\"%4\" | result=%5 | error=%6")
                        .arg(stamp,
@@ -84,8 +94,6 @@ void AuditLog::record(const QString& action,
         line += QStringLiteral(" | detail=\"%1\"").arg(sanitize(detail));
     line += QLatin1Char('\n');
 
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
     stream << line;
     stream.flush();
 }
